@@ -1,0 +1,29 @@
+[Unit]
+Description=KAPPY Merchant Scout authenticated local pilot
+After=network.target
+
+[Service]
+Type=simple
+WorkingDirectory=/home/lyh/kappy/merchant-scout/kappy-codex-handoff
+ExecStartPre=/home/lyh/kappy/merchant-scout/kappy-codex-handoff/.venv/bin/python manage.py migrate --noinput
+ExecStart=/home/lyh/kappy/merchant-scout/kappy-codex-handoff/.venv/bin/python pilot.py
+Environment=KAPPY_PORT=8765
+Environment=KAPPY_STATE_DIR=/home/lyh/.local/state/kappy-scout
+Environment=KAPPY_SEARCH_URL=
+Environment=KAPPY_MODEL_URL=
+Environment=KAPPY_MODEL_NAME=
+Environment=KAPPY_MODEL_API_KEY=
+Environment=KAPPY_GOOGLE_PHOTOS=0
+Environment=KAPPY_HTTPS=0
+Environment=KAPPY_PUBLIC_ORIGIN=https://tools.lyheang.tech
+UMask=0077
+Restart=on-failure
+RestartSec=3
+NoNewPrivileges=true
+PrivateTmp=true
+ProtectSystem=strict
+ProtectHome=read-only
+ReadWritePaths=/home/lyh/.local/state/kappy-scout
+
+[Install]
+WantedBy=default.target

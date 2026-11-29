@@ -1,0 +1,5 @@
+{
+  "private": true,
+  "scripts": {"test:pilot": "node tests/test_pilot_browser.cjs"},
+  "devDependencies": {"playwright": "1.65.1"}
+}

@@ -1,0 +1,31 @@
+<!doctype html>
+<html lang="en">
+<head><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1">
+<title>KAPPY · Account</title><link rel="stylesheet" href="/styles.css"><script defer src="/account.js"></script></head>
+<body><main class="frame account-page">
+<p class="eyebrow">KAPPY · Merchant Scout · Local pilot</p>
+{% if request.user.is_authenticated %}<nav class="account-nav"><a href="/">Research</a><a href="/history">History</a>{% if request.user.is_staff %}<a href="/admin">Admin</a>{% endif %}<form method="post" action="/logout">{% csrf_token %}<button class="outline-button">Sign out</button></form></nav>{% endif %}
+<p id="account-status" role="status">{{ error }}</p>
+{% if page == 'login' %}
+<section class="card account-card"><h1>Sign in</h1><p>Access is by invitation and admin approval.</p>
+<form method="post">{% csrf_token %}<label for="username">Email</label><input id="username" name="username" type="email" autocomplete="username" required maxlength="150">
+<label for="password">Password</label><input id="password" name="password" type="password" autocomplete="current-password" required maxlength="256"><button class="primary">Sign in</button></form>
+<p>First setup: run the local <code>bootstrap_admin</code> command documented in PILOT.md.</p></section>
+{% elif page == 'join' %}
+<section class="card account-card"><h1>Choose your password</h1><p>Your invite lasts 24 hours and works once. Admin approval is required after you choose a password.</p>{{ errors }}
+<form method="post">{% csrf_token %}<label for="token">Invite token</label><input id="token" name="token" autocomplete="off" required maxlength="100">
+<label for="new_password1">New password (12 characters minimum)</label><input id="new_password1" name="new_password1" type="password" autocomplete="new-password" required maxlength="256">
+<label for="new_password2">Repeat password</label><input id="new_password2" name="new_password2" type="password" autocomplete="new-password" required maxlength="256"><button class="primary">Set password</button></form></section>
+{% elif page == 'done' %}<h1>Password saved</h1><p>Ask your admin to approve access, then <a href="/login">sign in</a>.</p>
+{% elif page == 'admin' %}
+<h1>Team access</h1><section class="card account-card"><h2>Invite a member</h2><p>Creates a pending member. Share the link privately; nothing is sent automatically.</p>
+<form id="invite-form">{% csrf_token %}<label for="email">Member email</label><input id="email" type="email" maxlength="150" required><button class="primary">Create 24-hour invite</button></form>
+<p id="invite-result" role="status"></p></section>
+<div class="account-members">{% for member in members %}<section class="card account-card"><h2>{{ member.username }}</h2>
+<p>{% if member.is_staff %}Admin{% else %}Member{% endif %} · {{ member.access.state|title }}{% if not member.has_usable_password %} · Waiting for password{% endif %}</p>
+<div class="account-actions">{% if not member.is_active %}<button class="outline-button" data-action="approve" data-user="{{ member.pk }}">Approve</button>{% else %}<button class="outline-button" data-action="disable" data-user="{{ member.pk }}">Disable</button>{% endif %}<button class="outline-button" data-action="revoke" data-user="{{ member.pk }}">Revoke sessions</button></div></section>{% endfor %}</div>
+<h2>Recent audit events</h2><ul>{% for event in audit %}<li>{{ event.created }} · {{ event.actor.username|default:'Local / guest' }} · {{ event.action }}{% if event.target %} · {% if event.action == 'research' %}run{% else %}account{% endif %} {{ event.target }}{% endif %}</li>{% endfor %}</ul>
+{% elif page == 'history' %}<h1>Your history</h1><p>Demo results can be downloaded. Live runs retain only the time, mode and input count; export live results from the research page before leaving it.</p>
+<ul>{% for batch in batches %}<li>{{ batch.created }} · {{ batch.mode }} · {{ batch.count }} inputs {% if batch.result %}<a href="/api/history/{{ batch.pk }}">Download JSON</a>{% endif %}</li>{% empty %}<li>No research yet.</li>{% endfor %}</ul>
+{% endif %}
+</main></body></html>

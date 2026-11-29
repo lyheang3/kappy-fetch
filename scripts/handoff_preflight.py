@@ -1,0 +1,29 @@
+"""Confirm the Dell handoff is complete and workbook keys line up. No network access."""
+import json
+from pathlib import Path
+
+ROOT=Path(__file__).resolve().parents[1]
+REQUIRED=("AGENTS.md","START_HERE.md","CODEX_KICKOFF.md","PROJECT_MEMORY.md","CHECKPOINT.md",
+          "server.py","research.py","google_photos.py","public/index.html","prompts/research.md",
+          "LIVE_TEST.md",".agents/skills/kappy-venue-research/SKILL.md",
+          ".agents/skills/kappy-release-verification/SKILL.md","fixtures/kappy-workbook.json")
+for relative in REQUIRED:
+    if not (ROOT/relative).is_file():
+        raise SystemExit(f"Missing handoff file: {relative}")
+data=json.loads((ROOT/"fixtures/kappy-workbook.json").read_text(encoding="utf-8"))
+tabs={}
+if [sheet["name"] for sheet in data["sheets"]] != ["Venues","Venues Comprehensive"]:
+    raise SystemExit("Expected quick and comprehensive tabs.")
+for sheet in data["sheets"]:
+    if len(sheet["headers"]) != len(set(sheet["headers"])):
+        raise SystemExit("Duplicate headers in "+sheet["name"])
+    by_key={}
+    for row in sheet["rows"]:
+        key=row.get("Record key")
+        if not key or key in by_key or any(not row.get(k) for k in ("Venue","Branch address")):
+            raise SystemExit("Missing or repeated record key/venue/address in "+sheet["name"])
+        by_key[key]=(row["Venue"],row["Branch address"])
+    tabs[sheet["name"]]=by_key
+if len(tabs["Venues"]) != 12 or tabs["Venues"] != tabs["Venues Comprehensive"]:
+    raise SystemExit("Branch identities differ across the two tab snapshots.")
+print("Handoff preflight passed: 12 matching branch IDs, source, kickoff, checkpoint, and two repository skills.")

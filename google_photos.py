@@ -1,0 +1,179 @@
+"""Opt-in, per-view Google Places photo retrieval. No persisted provider content."""
+import json
+import os
+import re
+import unicodedata
+from urllib.error import HTTPError, URLError
+from urllib.parse import urlencode, urlsplit
+from urllib.request import HTTPRedirectHandler, Request, build_opener
+
+SEARCH_URL = "https://places.googleapis.com/v1/places:searchText"
+MEDIA_BASE = "https://places.googleapis.com/v1/"
+FIELDS = "places.id,places.displayName,places.formattedAddress,places.photos"
+IMAGE_HOSTS = frozenset(f"lh{i}.googleusercontent.com" for i in range(3, 7))
+MAP_HOSTS = frozenset(("www.google.com", "maps.google.com", "google.com", "www.google.com.kh", "maps.app.goo.gl"))
+OPAQUE = r"[A-Za-z0-9_-]{4,512}"
+PHOTO_RESOURCE = re.compile(rf"places/({OPAQUE})/photos/({OPAQUE})\Z")
+MAX_RESPONSE = 512 * 1024
+
+class PlacesError(Exception):
+    pass
+
+class NoRedirect(HTTPRedirectHandler):
+    def redirect_request(self, req, fp, code, msg, headers, newurl):
+        return None
+
+def _text(value, maxlen):
+    return value.strip()[:maxlen] if isinstance(value, str) else ""
+
+def _url(value, hosts=None):
+    if not isinstance(value, str) or len(value) > 8192 or re.search(r"[\x00-\x20\x7f\\]", value):
+        return ""
+    try:
+        parsed = urlsplit(value)
+        if (parsed.scheme != "https" or not parsed.hostname or parsed.username is not None or
+                parsed.password is not None or parsed.port not in (None, 443)):
+            return ""
+        if hosts is not None and parsed.hostname not in hosts:
+            return ""
+        if hosts is None and "." not in parsed.hostname:
+            return ""
+        return value
+    except ValueError:
+        return ""
+
+def settings():
+    key = _text(os.environ.get("KAPPY_GOOGLE_PLACES_API_KEY"), 300)
+    terms = _url(os.environ.get("KAPPY_GOOGLE_TERMS_URL"))
+    privacy = _url(os.environ.get("KAPPY_GOOGLE_PRIVACY_URL"))
+    on = (os.environ.get("KAPPY_GOOGLE_PHOTOS", "").strip() == "1" and
+          bool(terms and privacy and key and re.fullmatch(r"[A-Za-z0-9_-]{16,300}", key)))
+    return {"enabled": bool(on), **({"termsUrl":terms, "privacyUrl":privacy} if on else {})}
+
+def _request(url, key, payload=None, mask=None):
+    headers = {"Accept": "application/json", "X-Goog-Api-Key":key}
+    if payload is not None:
+        headers["Content-Type"] = "application/json"
+    if mask:
+        headers["X-Goog-FieldMask"] = mask
+    request = Request(url, data=json.dumps(payload).encode("utf-8") if payload is not None else None,
+                      headers=headers)
+    # Request targets are hardcoded Google APIs, never URLs from venue or model input.
+    try:
+        with build_opener(NoRedirect).open(request, timeout=8) as response:
+            raw = response.read(MAX_RESPONSE + 1)
+        if len(raw) > MAX_RESPONSE:
+            raise ValueError("oversized response")
+        value = json.loads(raw.decode("utf-8"))
+        if not isinstance(value, dict):
+            raise ValueError("unexpected response")
+        return value
+    except HTTPError as exc:
+        code = exc.code
+        exc.close()
+        if code in (401, 403):
+            raise PlacesError("Google Maps did not authorize this request. Check your Places API settings.") from None
+        if code == 429:
+            raise PlacesError("Google Maps rate limit reached. Try again later.") from None
+        raise PlacesError("Google Maps photos are unavailable right now.") from None
+    except (URLError, OSError, ValueError, RecursionError):
+        raise PlacesError("Google Maps photos are unavailable right now.") from None
+
+def _plain(text):
+    clean = unicodedata.normalize("NFKC", text).casefold()
+    return " ".join(re.findall(r"[^\W_]+", clean, re.UNICODE))
+
+def _name(text):
+    clean = _plain(text)
+    return " ".join(t for t in clean.split()
+                    if t not in {"restaurant","cafe","café","phnom","penh","cambodia"})
+
+def _address(text):
+    raw = unicodedata.normalize("NFKC", text).casefold()
+    forward = re.search(r"\b(?:street|st\.?|rue)\s*([0-9]{1,5}[a-z]?)\b", raw)
+    backward = re.search(r"\b([0-9]{1,5}[a-z]?)\s+(?:street|st\.?|rue)\b", raw)
+    primary = (forward or backward).group(1) if (forward or backward) else ""
+    # Keep the compound part of a building number, e.g. 64ZB or 13Y.
+    house = re.match(r"^\s*(?:#|no\.?\s*)?\s*([0-9]{1,5}[a-z]{0,3})(?=\s|,|$)", raw)
+    return primary, house.group(1) if house else ""
+
+def _matching(place, name, address):
+    if not isinstance(place, dict) or not re.fullmatch(OPAQUE, _text(place.get("id"), 512)):
+        return False
+    dn = place.get("displayName")
+    provider_name = _text(dn.get("text"), 200) if isinstance(dn, dict) else ""
+    provider_address = _text(place.get("formattedAddress"), 350)
+    if not _name(name) or _name(name) != _name(provider_name):
+        return False
+    a, b = _plain(address), _plain(provider_address)
+    if not a or not b:
+        return False
+    # No matching on venue name, approximate coordinates, or a city by itself.
+    if a == b:
+        return bool(re.search(r"\d", a))
+    street, house = _address(address)
+    pstreet, phouse = _address(provider_address)
+    return bool(street and house and street == pstreet and house == phouse and
+                "phnom penh" in a and "phnom penh" in b)
+
+def _attributions(data):
+    if not isinstance(data, list):
+        return []
+    result = []
+    for author in data:
+        if not isinstance(author, dict):
+            return None
+        name = _text(author.get("displayName"), 300)
+        if not name:
+            return None
+        result.append({"name":name, "url":_url(author.get("uri"), MAP_HOSTS),
+                       "avatarUrl":_url(author.get("photoUri"), IMAGE_HOSTS)})
+    return result
+
+def photos_for_branch(name, address):
+    cfg = settings()
+    if not cfg["enabled"]:
+        return {"status":"disabled","message":"Live previews are off. Open Google Maps to view this branch’s photos.","photos":[]}
+    # Cheap local check prevents a broad or unaddressed branch search.
+    if not re.search(r"\d", address):
+        return {"status":"unverified","message":"An exact branch address is needed to verify Google Maps photos.","photos":[]}
+    key = os.environ["KAPPY_GOOGLE_PLACES_API_KEY"].strip()
+    payload = {"textQuery":name + ", " + address, "languageCode":"en", "regionCode":"KH", "pageSize":8}
+    found = _request(SEARCH_URL, key, payload, FIELDS).get("places", [])
+    matches = {}
+    if isinstance(found, list):
+        for place in found[:8]:
+            if _matching(place, name, address):
+                matches[place["id"]] = place
+    if len(matches) != 1:
+        return {"status":"unverified","photos":[],
+                "message":"Google Maps did not return one exact branch for that name and address. Open Maps and check the location before using photos."}
+    p = next(iter(matches.values()))
+    items = p.get("photos", [])
+    output = []
+    # Cap each click at one search and two media requests. Never return Google photo resource identifiers.
+    for item in items[:2] if isinstance(items, list) else []:
+        if not isinstance(item, dict):
+            continue
+        resource = item.get("name")
+        parts = PHOTO_RESOURCE.fullmatch(resource) if isinstance(resource, str) else None
+        source = _url(item.get("googleMapsUri"), MAP_HOSTS)
+        authors = _attributions(item.get("authorAttributions"))
+        if not parts or parts.group(1) != p["id"] or not source or authors is None:
+            continue
+        query = urlencode({"maxWidthPx":720, "maxHeightPx":640, "skipHttpRedirect":"true"})
+        try:
+            info = _request(MEDIA_BASE + resource + "/media?" + query, key)
+        except PlacesError:
+            # Don't retry or request another image after a provider error.
+            if output:
+                break
+            raise
+        image = _url(info.get("photoUri"), IMAGE_HOSTS)
+        if image and key not in image:
+            output.append({"imageUrl":image, "sourceUrl":source, "authors":authors,
+                           "reportUrl":_url(item.get("flagContentUri"), MAP_HOSTS)})
+    if not output:
+        return {"status":"empty","photos":[],"message":"No displayable Google Maps photos were available for this branch."}
+    return {"status":"matched","photos":output,
+            "message":"View only. Google Maps photos can be old or user-submitted and are not licensed for reuse here."}

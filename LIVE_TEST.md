@@ -1,0 +1,30 @@
+# First private live test
+
+The application does the fetching and checks inputs on its own host, then sends only public venue input and source snippets to your configured model. The demo and test provider do not use a real AI. The live run uses your Gemini endpoint, not a Dot model.
+
+## Configure without sharing secrets
+
+After revoking any token that was posted in a chat, create a scoped, revocable test token in a service you are authorized to operate. Set `KAPPY_MODEL_API_KEY` on the machine that runs Scout using your usual secret store or a private environment variable. Do not put the token in a URL, ZIP, prompt, browser environment or Git.
+
+```sh
+export KAPPY_SEARCH_URL=http://127.0.0.1:8080/search
+export KAPPY_MODEL_URL=https://your-gemini-proxy.example/v1/chat/completions
+export KAPPY_MODEL_NAME=exact-configured-gemini-model-id
+export KAPPY_MODEL_MAX_CALLS=5   # Example local test cap; set it to the lower agreed limit.
+.venv/bin/python server.py
+```
+
+Confirm the service is authorized to broker requests to the model. The supported test protocol is OpenAI-compatible JSON over HTTPS with a Bearer credential; no Antigravity account tokens, session files or credential extraction. Model request caps are local to each server process and reset on restart, so also enforce a cap on the provider side. The runtime limits the model output response and rejects malformed or unsupported claims. Use a separate Places key for optional Google Maps photos, if authorized.
+
+First validate your search endpoint with `/search?q=some+venue&format=json` from the Scout host. If SearXNG returns 403, check that JSON is enabled before debugging the AI. Then test a single small Gemini response with the provider’s supported client before a batch. Both providers must be configured for live extraction.
+
+## Cases (public reference evidence)
+
+| Input | Expected disposition |
+| --- | --- |
+| Pizza 4P’s Phnom Penh | Two distinct official branches, BKK1 and 313 Quayside, or abstain if the excerpts do not substantiate both. [Directory](https://pizza4ps.com/kh/location/) |
+| Pizza 4P’s បឹងកេងកង១ | Match #10 Street 360, not the riverside branch. Public phone is reservations, not a verified partnership contact. [Official branch](https://pizza4ps.com/kh/location/706/?lang=khmer) |
+| https://www.google.com/maps/search/?api=1&query=WILD+Phnom+Penh+Street+830 | Match 13Y Street 830. Distinguish reservations from press/collaboration and don't infer a local manager from company founders. [Contact page](https://wild-restaurants.com/contact/) |
+| Nik the Greek, BKK1 | Official existing-partner branch at #64ZB Street 360; don't assume the deal is currently redeemable. [KAPPY listing](https://kappy-app.com/places/nik-the-greek/) |
+
+Review branch matches and follow citations before exporting. Repeat a known branch with its Maps link to check IDs; the export is input-oriented, so flag or remove duplicate IDs before any manual sheet transfer. A record without enough exact evidence is a valid abstention. Test Google Maps photos separately after the base search/model path is working.

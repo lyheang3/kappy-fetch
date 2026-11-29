@@ -1,0 +1,86 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width,initial-scale=1">
+  <meta name="description" content="Private KAPPY venue research and merchant prospecting workspace">
+  <title>Merchant Scout · KAPPY</title>
+  <link rel="icon" type="image/svg+xml" href="/favicon.svg">
+  <link rel="stylesheet" href="/styles.css">
+  <script defer src="/app.js"></script>
+</head>
+<body>
+  <a class="skip" href="#workspace">Skip to research</a>
+  <header class="topbar">
+    <div class="frame topbar-inner">
+      <a class="brand" href="/" aria-label="KAPPY Merchant Scout home">
+        <span class="brand-mark" aria-hidden="true"><svg viewBox="0 0 32 32"><path d="M10 23V9m1 8 10-8m-7 6 8 8"/></svg></span>
+        <span>KAPPY<span class="brand-dot">.</span></span>
+      </a>
+      <div class="topbar-right"><span class="topbar-label">Internal tools</span><span class="mode-pill" id="mode-pill"><i></i><span id="mode-text">Checking mode</span></span></div>
+    </div>
+  </header>
+  <main class="frame" id="workspace">
+    <section class="hero" aria-labelledby="page-title">
+      <div class="hero-copy">
+        <p class="eyebrow"><span></span> Merchant development</p>
+        <h1 id="page-title">Merchant Scout<span>.</span></h1>
+        <p>Turn a venue name or Maps link into a branch-level brief your team can check before reaching out.</p>
+      </div>
+      <div class="hero-art" aria-hidden="true">
+        <svg viewBox="0 0 330 172" fill="none" xmlns="http://www.w3.org/2000/svg">
+          <defs><pattern id="dotmap" x="4" y="4" width="9" height="9" patternUnits="userSpaceOnUse"><circle cx="2" cy="2" r="1" fill="#96BAAB" opacity=".55"/></pattern></defs>
+          <path d="M0 0h330v172H0z" fill="url(#dotmap)"/>
+          <path d="M-4 127 88 112l44 26 75-55 111 17 16-5M-4 63l76 19 58-17 42-58M61-6l17 83-8 43 13 59m32-178 35 38 107 13 73-21M141 176l35-43 114 10 41 13M204 0l14 32-9 50 27 35-5 56M281 0l-14 46 20 47 10 58-4 30" stroke="#7DA898" stroke-opacity=".38" stroke-width="1.6"/>
+          <path d="m49 119 54-36 67 8 53-41 66 20" stroke="#C5E7A4" stroke-width="2.5" stroke-linecap="round" stroke-dasharray="4 7"/>
+          <circle cx="49" cy="119" r="9" fill="#2D604F" stroke="#C5E7A4" stroke-width="2"/><circle cx="49" cy="119" r="2.6" fill="#C5E7A4"/>
+          <circle cx="289" cy="70" r="9" fill="#2D604F" stroke="#C5E7A4" stroke-width="2"/><circle cx="289" cy="70" r="2.6" fill="#C5E7A4"/>
+          <path d="M196 76c0 17-26 37-26 37s-26-20-26-37a26 26 0 1 1 52 0Z" fill="#C5E7A4" stroke="#244C40" stroke-width="3"/>
+          <circle cx="170" cy="76" r="8" fill="#244C40"/>
+          <circle cx="223" cy="50" r="6" fill="#C5E7A4"/>
+        </svg>
+        <span>BRANCH-LEVEL RESEARCH</span>
+      </div>
+    </section>
+
+    <div class="workspace">
+      <section class="card intake" aria-labelledby="intake-title">
+        <div class="section-kicker"><span aria-hidden="true">01</span> Input</div>
+        <h2 id="intake-title">Find venues</h2>
+        <p class="section-description">Paste a venue name, Google Maps link, or a list with one entry per line.</p>
+        <form id="research-form">
+          <label for="inputs">Names or Maps links</label>
+          <textarea id="inputs" rows="5" required spellcheck="false" maxlength="12000" aria-describedby="input-meta" placeholder="WILD Phnom Penh&#10;WAT Chocolate&#10;https://www.google.com/maps/search/?api=1&amp;query=…"></textarea>
+          <div class="inline-meta" id="input-meta"><span id="input-count">0 venues</span><button class="plain-button" type="button" id="sample-button">Use sample list</button></div>
+          <label for="locality">Locality <span class="optional">optional</span></label>
+          <div class="input-icon"><svg aria-hidden="true" viewBox="0 0 24 24"><path d="M20 10c0 5-8 10-8 10s-8-5-8-10a8 8 0 1 1 16 0Z"/><circle cx="12" cy="10" r="2.5"/></svg><input id="locality" value="Phnom Penh" maxlength="120" placeholder="Phnom Penh"></div>
+          <button class="primary" id="submit-button" type="submit"><span id="submit-label">Research venues</span><span id="submit-icon" aria-hidden="true">→</span></button>
+          <p id="form-error" class="form-error" role="alert" hidden></p>
+        </form>
+        <p class="privacy-note"><svg aria-hidden="true" viewBox="0 0 24 24"><rect x="5" y="10" width="14" height="10" rx="2"/><path d="M8 10V7a4 4 0 0 1 8 0v3"/></svg>No outreach or spreadsheet writes.</p>
+      </section>
+
+      <section class="results" aria-labelledby="results-title" id="results-section">
+        <div class="results-header">
+          <div>
+            <div class="section-kicker"><span aria-hidden="true">02</span> Review</div>
+            <h2 id="results-title" tabindex="-1">Research results</h2>
+          </div>
+          <div class="export-actions" id="exports" hidden>
+            <button class="outline-button" type="button" id="export-csv">CSV</button><button class="outline-button" type="button" id="export-json">JSON</button>
+          </div>
+        </div>
+        <p class="live-status" id="run-status" role="status" aria-live="polite"></p>
+        <div class="empty-state card" id="empty-state">
+          <div class="empty-symbol" aria-hidden="true"><svg viewBox="0 0 48 48"><path d="M19 30 8 41m7-4-4-4M39 19a13 13 0 1 1-26 0 13 13 0 0 1 26 0Z"/><path d="M26 13v12m-6-6h12" class="symbol-accent"/></svg></div>
+          <h3>Ready to research</h3>
+          <p>Start with one or more venues. Results will flag branch choices, missing details, and sources side by side.</p>
+          <button class="plain-button" type="button" id="empty-sample">Load a sample <span aria-hidden="true">↗</span></button>
+        </div>
+        <div id="results-list" class="results-list" aria-busy="false"></div>
+      </section>
+    </div>
+  </main>
+  <footer class="page-footer frame"><span>KAPPY <span class="brand-dot">·</span> Merchant Scout</span><span>Research, not a production listing.</span></footer>
+</body>
+</html>

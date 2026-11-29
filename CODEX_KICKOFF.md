@@ -1,0 +1,29 @@
+# Codex kickoff: ship a usable private KAPPY pilot
+
+Work on this project on the Ubuntu Dell. Continue from the included Merchant Scout v0.2 application and deliver a genuinely usable authenticated pilot, not just a design proposal or a three-minute demo. Start by reading AGENTS.md, PROJECT_MEMORY.md and CHECKPOINT.md. Run the included tests, inspect the relevant code, and keep a recoverable baseline. Then implement and verify one milestone at a time. Use the two repository skills. Continue through independent, reversible work without waiting on credentials or a hostname; report those blockers without faking verification.
+
+## 1. Build sign-in and an admin dashboard
+
+- Choose a maintained authentication library/framework with reliable Ubuntu setup and document the design. Do not invent a password hash or rely on client-side checks. Protect research, maps-photo, download/history, and admin APIs server-side. Separate members from admins. Members see only authorized research; admins can issue an expiring invite or create a pending member, approve, disable and revoke access. No public signup by default; do not send invites automatically. An approved user chooses their own password or uses a vetted identity flow. Implement one-time local admin bootstrap without an embedded/default credential and prevent removing the last active admin without an approved recovery path.
+- Persist users, sessions, invites, audit metadata and allowed local pilot records in a suitable local database with migrations, controlled permissions, backup and restore. Do not persist Google Maps photos or restricted Google Places content. Revoke sessions when disabling an account. Use safe cookie/session defaults behind HTTPS, CSRF defense for mutations, rate-limit login and provider requests, secure token storage, and do not log provider keys, passwords or invite tokens. Return meaningful states and error messages without disclosing private details.
+- Make the admin flow usable on desktop and mobile. Show pending/active/deactivated state and confirmation for reversible account actions. Keep app-level role enforcement even if Cloudflare Access may later be used as an extra gate.
+
+## 2. Keep research and live validation honest
+
+- Preserve the current evidence and branch-matching scope. Use the two-tab schema and twelve shared IDs to test joins and duplicate protection. Leave existing workbook and app data unchanged. Reconcile by exact branch, not just name.
+- Connect a user-authorized, quota-capped Gemini model only from server-side config. Zovera prefers Gemini 3.5 Flash-Lite, but use the exact valid model ID exposed by the approved endpoint; do not switch to another provider or claim live output if config is absent. Use only public evidence excerpts. Keep prompts editable and enforce evidence constraints independently. Run the reference cases in LIVE_TEST.md, including ambiguous branches, Khmer input and a full Maps link. Compare actual output with official sources, repair specific gaps, rerun focused cases within the approved cap, and record actual result/coverage. No rolling retries on denial/rate limit. If Gemini or search is missing, test with fake adapters and report which real checks remain.
+- Keep official Google Places photos optional and user-initiated, exact-branch only, with photographer attribution and photo source link. A separate Places key and the applicable policy/billing setup are needed. If unavailable, check fallback links and mock flows. Never copy photos into storage or exports or imply reuse rights. No unauthorized requests.
+
+## 3. Exercise the real usage and recovery paths
+
+- Run unit, HTTP, and real browser tests against the new authenticated app. Demonstrate: no access as guest; allow intended member research; deny member admin actions; deny pending/disabled accounts; approve and use a member; revoke an existing session; handle expired/reused invites; safe auth/CSRF/rate-limit failures; precise branch choices; photos and fallback; exports; no secrets in responses/logs.
+- Run a controlled restart and confirm users/roles/data persist, startup is repeatable, database recovery is documented, and protected URLs remain protected. Run non-destructive localhost smoke tests with temporary credentials. If browser or a provider is unavailable, report the exact shortcoming instead of calling the pilot fully verified.
+- Keep the app bound to loopback and check its actual port (8765 is the baseline). Provide a supervised, project-scoped service setup for the Dell and leave a local pilot running if authorized and practical. Test service restart, and report whether it survives reboots; if persistence needs an extra permission or admin action, provide only that decision. Do not request broad permission escalation or edit other services.
+
+## 4. Publication is a separate decision
+
+When local auth gates pass, give Zovera the verified loopback origin, a redacted smoke log and a short proposed mapping for their existing named Cloudflare Tunnel. Do not change the tunnel/DNS or route traffic without their explicit hostname and approval. Prefer an additional Cloudflare Access allowlist, while keeping app authentication and role checks. If they later approve exposure, verify from outside that a logged-out visitor is blocked and a test member can sign in, with a rollback plan that removes only the new route. Do not claim an external URL works until verified.
+
+## Finish and hand back
+
+Update CHECKPOINT.md with the commit or source version, what was changed, exact commands and pass counts, service/port and restart results, live calls actually made, security gates verified, and remaining blockers. Tell Zovera one concrete next decision. Label Demo, Authenticated local pilot, Live provider verified, and Tunnel verified separately. Continue through all available gates; stopping at a blocker is not a pass.
