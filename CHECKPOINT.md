@@ -5,7 +5,7 @@
 - Operator requested a push to `git@github.com:lyheang3/kappy-fetch.git`. Verified the destination is **public**, empty, default branch `main`, and account `lyheang3` has push permission.
 - SSH authentication returned `Permission denied (publickey)`; use the already authenticated GitHub CLI over HTTPS to the same repository. No SSH keys, SSH settings, or global Git credentials were changed.
 - Publishing the application root `kappy-codex-handoff/` as the repository root. Exclude virtualenv, node_modules, databases/journals, environment files, Python caches and macOS metadata. Real account/session/provider state and backups remain outside the repository.
-- Next: scan staged content, run project checks, create the initial commit and verify the remote branch after push. Publication does not change the running service, tunnel or provider configuration.
+- Published application source commit `8c8bd152844a889513ec1b9186691c6949064333` with `git push -u origin main`; `git ls-remote origin refs/heads/main` matched the local commit. Publication does not change the running service, tunnel or provider configuration. This checkpoint update is committed separately after the verified source push.
 - Pre-push verification: 62 staged source/docs files checked for common credential formats and excluded artifacts; no matches. Handoff preflight passed; Python suites **28/28 + 14/14**; skill structural checks **10/10**. Cleaned three whitespace warnings from the staged source. Real service remains active; no browser/provider reruns needed for this publication-only step.
 
 ## Latest: tools.lyheang.tech — 2026-11-29T16:49Z
