@@ -3,9 +3,9 @@ import json
 from pathlib import Path
 
 ROOT=Path(__file__).resolve().parents[1]
-REQUIRED=("AGENTS.md","START_HERE.md","CODEX_KICKOFF.md","PROJECT_MEMORY.md","CHECKPOINT.md",
+REQUIRED=("AGENTS.md","README.md","CODEX_KICKOFF.md","PROJECT_MEMORY.md","CHECKPOINT.md",
           "server.py","research.py","google_photos.py","public/index.html","prompts/research.md",
-          "LIVE_TEST.md",".agents/skills/kappy-venue-research/SKILL.md",
+          "docs/live-testing.md","docs/pilot.md","docs/research.md","docs/telegram.md",".agents/skills/kappy-venue-research/SKILL.md",
           ".agents/skills/kappy-release-verification/SKILL.md","fixtures/kappy-workbook.json")
 for relative in REQUIRED:
     if not (ROOT/relative).is_file():

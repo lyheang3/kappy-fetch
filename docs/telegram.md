@@ -31,10 +31,10 @@ The worker records the next update offset in its private, bot-specific cursor be
 
 ## Activate an approved staging bot
 
-1. Prepare the migrated staging database and an active, approved test member using the [pilot setup](PILOT.md). Point the worker’s `KAPPY_STATE_DIR` at that same private state directory.
+1. Prepare the migrated staging database and an active, approved test member using the [pilot setup](pilot.md). Point the worker’s `KAPPY_STATE_DIR` at that same private state directory.
 2. Provide a dedicated staging bot token as `KAPPY_TELEGRAM_BOT_TOKEN` using the server’s private configuration outside the repo. Keep the token out of command arguments, logs and chat. Verify the test member’s numeric Telegram user ID and numeric Scout account ID before linking them.
 3. Set `KAPPY_TELEGRAM_MEMBERS` in that configuration. Its JSON object maps a quoted Telegram user ID to an integer Scout account ID. For example, `{"123456789":7}` uses illustrative IDs. Each account maps to one Telegram identity. Restart the worker after changing the map.
-4. Begin with demo research. For live research, configure the approved search and model endpoints and enforce the agreed spend cap at the provider. The database research quotas are shared by the web and bot. The model call counter is per process and resets on restart. [Provider setup and validation](LIVE_TEST.md)
+4. Begin with demo research. For live research, configure the approved search and model endpoints and enforce the agreed spend cap at the provider. The database research quotas are shared by the web and bot. The model call counter is per process and resets on restart. [Provider setup and validation](live-testing.md)
 5. Once the bot, destination and test member are approved for Telegram delivery, run the foreground worker with the command below.
 
    ```sh

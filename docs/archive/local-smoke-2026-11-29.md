@@ -93,7 +93,7 @@ verified. Recovery was tested only on disposable data, never on real pilot data.
 
 - Real Gemini, search and Google Places requests made: **0**. Local fake adapter
   tests and intercepted placeholder images are not live verification.
-- LIVE_TEST.md's official-source comparisons remain blocked by the absence of a
+- The [official-source comparisons](../live-testing.md) remain blocked by the absence of a
   fresh authorized Gemini endpoint, exact model ID, search configuration and spend
   cap; Places additionally requires its own authorized key, quota and policies.
 - The service explicitly starts in demo mode. No model ID was assumed or provider

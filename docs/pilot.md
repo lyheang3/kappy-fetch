@@ -13,8 +13,8 @@ remains `127.0.0.1:8765`, and the service still uses demo research.
 
 No Cloudflare tunnel, DNS or Access settings were changed. External HTTP/Chromium
 guest checks and secure member-login tests on disposable data are recorded in
-CHECKPOINT.md. Sign in using the admin account already created locally; its password
-is unchanged. The operator's real external sign-in has not been tested by the agent.
+[the release checkpoint](../CHECKPOINT.md). Sign in with the existing admin account.
+The external check used disposable credentials.
 Cloudflare Access email allowlisting remains an optional additional gate, not a
 configured or verified control.
 
@@ -41,7 +41,8 @@ python3 -m venv .venv
 .venv/bin/python pilot.py
 ```
 
-Open http://127.0.0.1:8765/login. Bootstrap asks for your email and a password twice
+Open http://127.0.0.1:8765/login. Set `KAPPY_PORT` to run on a different loopback
+port. Bootstrap asks for your email and a password twice
 in the terminal (minimum 12 characters; Django password validators apply). It only
 works before any accounts exist. There is no default password, public signup,
 outbound invite email, or credential in the source. `server.py` now also launches
@@ -91,12 +92,10 @@ photo lookup. Model-call caps remain separate from request counts; the existing
 `KAPPY_MODEL_MAX_CALLS` resets on process restart, so provider-side spend caps are
 required before live use. A denied provider is not retried in a loop.
 
-Local HTTP cookies are HttpOnly (session), SameSite=Strict and expire after eight
-hours. Secure cookies are tested under `KAPPY_HTTPS=1`, but the current server does
-not accept external hosts or trust proxy headers. HTTP loopback deploy checks will
-warn about Secure cookies; this is expected for the local origin. HTTPS, HSTS, the
-approved Host/origin and proxy configuration must be verified before publication.
-No tunnel change is included in this milestone.
+The session cookie is HttpOnly and expires after eight hours. Session and CSRF
+cookies use SameSite=Strict. Local HTTP deploy checks warn about Secure cookies.
+For the configured HTTPS hostname and trusted proxy header, see the
+[enabled hostname](#enabled-hostname-toolslyheangtech).
 
 Official framework references: [Django authentication](https://docs.djangoproject.com/en/5.2/topics/auth/default/),
 [CSRF](https://docs.djangoproject.com/en/5.2/ref/csrf/),
@@ -119,7 +118,7 @@ Waitress. The service cannot write source or other home files. A user service st
 at login, or at boot when user lingering is enabled. Report observed linger status
 and restart evidence separately from an actual reboot (a reboot is not required).
 This unit explicitly starts in demo mode and does not inherit model/search access
-or photo enablement from the user manager. See LIVE_TEST.md for authorized
+or photo enablement from the user manager. See [live testing](live-testing.md) for authorized
 Gemini setup; never reuse a chat-exposed key. Keep provider configuration private and
 server-side, cap it at the provider, and do not enable Places without its separate
 key, quota and required policies. Missing configuration means demo mode only.
@@ -136,9 +135,10 @@ systemctl --user stop kappy-scout.service
 systemctl --user start kappy-scout.service
 ```
 
-Choose a new directory for each backup. Restore refuses while the pilot holds its
-service lock, validates database integrity and replaces pilot data with that snapshot.
-It revokes all sessions. It therefore discards account changes and history newer
+Choose a new directory for each backup. Stop the web service and any running
+Telegram worker before restoring. Restore checks both service locks, validates
+database integrity, replaces pilot data with the snapshot, and revokes all
+sessions. It discards account changes and history newer
 than the backup: save a fresh backup separately before restoring. Restore a known
 working admin snapshot to recover access. No backup means no verified password
 recovery path; keep the first working-admin backup. Back up before upgrades;
@@ -151,7 +151,7 @@ occasionally with `.venv/bin/python manage.py clearsessions`.
 python3 scripts/handoff_preflight.py
 python3 -m unittest discover -s tests -v
 python3 skill/kappy-venue-research/scripts/check_batch.py --self-test
-.venv/bin/python manage.py test scout.tests -v 2
+.venv/bin/python manage.py test scout -v 2
 .venv/bin/python manage.py makemigrations --check --dry-run
 .venv/bin/python manage.py check
 .venv/bin/pip check
@@ -171,7 +171,7 @@ and old-session denial. It never provisions a real pilot account or calls a paid
 provider. Screenshots in `/tmp/kappy-authenticated-desktop.png`,
 `/tmp/kappy-authenticated-mobile.png` and `/tmp/kappy-admin-mobile.png` show test accounts.
 Test session/invite artifacts are private and deleted at completion. Browser and
-provider milestones must be reported separately, with actual outcomes in CHECKPOINT.md.
+provider milestones must be reported separately, with actual outcomes in [the release checkpoint](../CHECKPOINT.md).
 
 ## Later tunnel decision
 
@@ -180,7 +180,7 @@ Proposed mapping after explicit approval: one selected hostname →
 application sign-in and role checks. First configure exact approved host/origin,
 HTTPS-only cookies and trusted proxy behavior, then test logged-out denial and a
 test member from outside. Rollback removes only the new route and app configuration;
-existing tunnel routes stay intact. No hostname or route is currently approved.
+existing tunnel routes stay intact.
 
 ## Installing Merchant Scout
 

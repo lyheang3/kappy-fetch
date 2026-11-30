@@ -43,3 +43,36 @@ To compare live models, configure staging as above. Set `KAPPY_MODEL_NAME` to th
 These two cases require room for four model calls. All four reference cases require room for eight in one run. Choose a smaller set if needed to stay within the approved cap. Repeated command invocations start a new process, so enforce the total allowance at the provider. A provider failure stops the command.
 
 Each JSON line contains one case with its shared public excerpts, validated outputs and changed fields. A case with no search evidence costs zero model calls. If both models abstain, the report records that neither validated a branch. Review branch addresses, record keys, citations and missing fields against the excerpts. Agreement on a wrong branch is still a failure.
+
+
+## Local provider example
+
+Use a SearXNG-compatible endpoint with JSON enabled and a running local model with an OpenAI-compatible API. Use the installed model ID and a cap appropriate for your test.
+
+```sh
+export KAPPY_SEARCH_URL=http://127.0.0.1:8080/search
+export KAPPY_MODEL_URL=http://127.0.0.1:11434/v1/chat/completions
+export KAPPY_MODEL_NAME=your-installed-model-tag
+export KAPPY_MODEL_MAX_CALLS=5
+.venv/bin/python server.py
+```
+
+Without a configured model, search can surface unverified source leads. [SearXNG Search API](https://docs.searxng.org/dev/search_api.html) · [Ollama API compatibility](https://docs.ollama.com/api/openai-compatibility)
+
+## Optional Google Maps photos
+
+Without configuration, each matched branch links to Google Maps. To view photos inside Scout, enable the official Places API (New) with billing and a server-restricted key, review [Places API policies](https://developers.google.com/maps/documentation/places/web-service/policies), and set up the publicly accessible Terms of Use and Privacy Policy those policies require. Keep Scout itself private. The policy documents must include the appropriate Google terms and privacy links, and the operator needs to confirm applicable requirements before enabling live access.
+
+```sh
+export KAPPY_GOOGLE_PHOTOS=1
+# Supply KAPPY_GOOGLE_PLACES_API_KEY from your server's secret store.
+export KAPPY_GOOGLE_TERMS_URL=https://your-policy-host.example/terms
+export KAPPY_GOOGLE_PRIVACY_URL=https://your-policy-host.example/privacy
+.venv/bin/python server.py
+```
+
+The button is only on resolved result cards. One click checks Google Maps for one exact branch, then requests up to two photos. Requests may be billed; configure Google Cloud quotas and key restrictions before enabling. The photo panel shows author attribution and a direct Google Maps link for each displayed photo. It does not add Google content to venue records, CSV/JSON exports, a persistent application cache, Sheets, or the AI prompt. Closing/hiding clears visible images. A listing or photo may be old or user-submitted; verify source and reuse rights separately. Google Maps support is conditional on the response having the exact branch and a supported photo URL; if not, Scout links to Maps rather than guessing.
+
+For a no-charge authenticated browser test with mock Google responses and intercepted
+placeholder images, run `.venv/bin/python tests/run_pilot_browser.py` after installing
+the [browser test dependencies](pilot.md#verification). Never run the mock server as a deployment.

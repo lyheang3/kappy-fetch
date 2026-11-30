@@ -13,4 +13,4 @@ Read `CODEX_KICKOFF.md`, `PROJECT_MEMORY.md`, and `CHECKPOINT.md` before changin
 
 Use the semantic CSS variables in `public/styles.css` and the shared Django navigation in `scout/templates/navigation.html`. Keep the static demo and signed-in workspace on the same research markup. The shophouse illustration is decorative artwork. Venue photos belong only in the sourced photo sections.
 
-Before handoff, run `.venv/bin/python tests/run_pilot_browser.py` with the pinned Playwright browser. It runs axe accessibility checks on the main screens and covers phone layouts, keyboard review, branch filtering, exports, account approval and the private PWA offline screen. Use the comparison cases in `LIVE_TEST.md` when changing model behavior.
+Before handoff, run `.venv/bin/python tests/run_pilot_browser.py` with the pinned Playwright browser. It runs axe accessibility checks on the main screens and covers phone layouts, keyboard review, branch filtering, exports, account approval and the private PWA offline screen. Use the comparison cases in `docs/live-testing.md` when changing model behavior.
