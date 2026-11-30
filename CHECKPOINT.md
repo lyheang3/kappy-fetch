@@ -1,12 +1,12 @@
 # Merchant Scout release checkpoints
 
-<<<<<<< HEAD
-## Documentation cleanup — 2026-11-30, Phnom Penh
+## CI and pull-based Dell releases — 2026-11-30
 
-The README now leads to the four operating guides under `docs/`. Earlier verification is linked from this checkpoint and stored under `docs/archive/`. Removed the original unzip instructions, which described the pre-authentication setup.
+- Continued from `bfe3b56`, preserving the catalog, the existing web checkout and the Telegram service configuration. Removed conflict markers that had reached `main` in this checkpoint and the README, and repaired the catalog guide link.
+- Added [CI and the Dell runbook](docs/ci-cd.md). The workflow tests disposable SQLite and PostgreSQL, browser behavior and release-safety simulations. Only an exact successful `main` push can be auto-deployed; no production credentials or inbound Dell access are involved.
+- Local validation used clean test state: workflow lint, PostgreSQL catalog/scout tests, evidence fixtures, and an authenticated browser suite with locally available Chromium 158. The pinned Chromium 159 download was blocked in the review environment. GitHub's hosted check and the first supervised Dell cutover are separate gates.
+- No live service, database, credentials, Cloudflare routes or boot settings were changed.
 
-`python3 scripts/handoff_preflight.py` and `git diff --check` passed. All 29 relative Markdown links and heading anchors resolved. The Telegram and live provider gates below remain pending.
-=======
 ## Catalog bot enabled in kappy-fetch — 2026-11-30, 20:37 Phnom Penh
 
 - Moved the catalog upgrade from the isolated review copy into `/home/lyh/kappy/kappy-fetch`. The live Telegram worker now uses this checkout and its own `.venv`. Added `/info` and the Information only button for sourced text without CSV or image lookup. Legacy research, web service, and existing accounts remain in place.
@@ -38,7 +38,12 @@ The README now leads to the four operating guides under `docs/`. Earlier verific
 - `python3 scripts/handoff_preflight.py` passed with 12 shared IDs. `env -i PATH="$PATH" HOME="$HOME" python3 -m unittest discover -s tests -q` passed 48/48. One live `research.research(['WILD Phnom Penh'])` smoke on `ac2110b` returned 8 links including the official domain. Scout marked the result unverified because this ran without a model.
 - `systemctl --user daemon-reload` and `systemctl --user restart kappy-scout.service` passed. The existing deployed checkout remains `86e40dd` and its effective environment now contains the search URL. Guest `/api/config` returned 401. `docker restart kappy-searxng` followed by `curl -fsS http://127.0.0.1:8088/healthz` returned 200 after startup. Both service listeners remain loopback-only. Reboot not tested.
 - Scope was search only. Gemini, Places and live Telegram were not configured or exercised. No token, account, Cloudflare, DNS or workbook changes. To revert the web integration, remove only `search.conf`, then daemon-reload and restart Scout. `docker stop kappy-searxng` stops the search container separately.
->>>>>>> 4d9a511 (Add venue catalog and Telegram integration)
+
+## Documentation cleanup — 2026-11-30, Phnom Penh
+
+The README now leads to the four operating guides under `docs/`. Earlier verification is linked from this checkpoint and stored under `docs/archive/`. Removed the original unzip instructions, which described the pre-authentication setup.
+
+`python3 scripts/handoff_preflight.py` and `git diff --check` passed. All 29 relative Markdown links and heading anchors resolved. The Telegram and live provider gates below remain pending.
 
 ## Telegram research worker — 2026-11-30, Phnom Penh
 

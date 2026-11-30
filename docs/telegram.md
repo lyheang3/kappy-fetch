@@ -1,7 +1,7 @@
 # Merchant Scout on Telegram
 
 With the optional PostgreSQL catalog enabled, send `/start` for the search,
-information-only, photos, and batches buttons. See [catalog setup](CATALOG.md) for verified
+information-only, photos, and batches buttons. See [catalog setup](../CATALOG.md) for verified
 branch choices, CSV briefs, and photo delivery. The original text workflow
 described here also works without the catalog.
 

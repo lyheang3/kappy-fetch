@@ -1,16 +1,6 @@
 # KAPPY Merchant Scout
 
-<<<<<<< HEAD
 Merchant Scout is a private KAPPY tool for researching prospective cafés and restaurants in Cambodia. Teammates can review sourced venue details, resolve branches, and export results. Any transfer into the venue workbook is manual.
-=======
-The optional [Phnom Penh venue catalog](CATALOG.md) adds reviewed district imports,
-PostgreSQL search, and Telegram venue and photo menus.
-
-The authenticated local pilot is now the default entry point. Follow [PILOT.md](PILOT.md)
-for installation, private admin bootstrap, team invitations, service operation and
-backup/recovery. The research/UI behavior below is retained from v0.2; demo mode
-still requires app sign-in. Provider and tunnel validation remain separate gates.
->>>>>>> 4d9a511 (Add venue catalog and Telegram integration)
 
 ## Start with demo data
 
@@ -28,8 +18,10 @@ Sign in, select **Use sample list**, then **Research venues**. You can also past
 | --- | --- |
 | Review branches, sources, contacts, and exports | [Research workflow](docs/research.md) |
 | Set up accounts, install the PWA, operate the Dell service, or restore a backup | [Pilot operations](docs/pilot.md) |
+| Set up the optional PostgreSQL venue catalog | [Venue catalog](CATALOG.md) |
 | Run a local Telegram preview or start a staging bot | [Telegram bot](docs/telegram.md) |
 | Configure providers, compare models, or test Maps photos | [Live testing](docs/live-testing.md) |
+| Test pushes and set up approved Dell releases | [CI and Dell releases](docs/ci-cd.md) |
 
 ## Development
 
