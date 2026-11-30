@@ -87,6 +87,12 @@ def _public_url(raw: str) -> str:
     except ValueError:
         return ""
 
+def is_maps_source(url: str) -> bool:
+    parts = urlsplit(url)
+    host = (parts.hostname or "").lower().rstrip(".")
+    return (host == "goo.gl" or host.endswith(".goo.gl")
+            or "google" in host.split(".") and (host.startswith("maps.") or parts.path.lower().startswith("/maps")))
+
 def _provider_url(raw: str) -> str:
     """Operator configuration only. Never called with a teammate or model-supplied URL."""
     try:
@@ -318,7 +324,7 @@ def _official_domains():
     return KNOWN_OFFICIAL | frozenset(d.strip().lower().removeprefix("www.")
                                      for d in _value("KAPPY_OFFICIAL_DOMAINS").split(",") if d.strip())
 
-def _lookup(query: str, locality: str) -> list:
+def _lookup(query: str, locality: str, *, independent_sources=False) -> list:
     endpoint = _provider_url(_value("KAPPY_SEARCH_URL"))
     full_query = ", ".join(p for p in (query, locality) if p)
     if re.search(r"(?:[\u1780-\u17ff])", full_query):
@@ -336,7 +342,7 @@ def _lookup(query: str, locality: str) -> list:
         url = _public_url(item.get("url"))
         title = _trim(item.get("title"), 180)
         snippet = _trim(item.get("content") or item.get("snippet"), 2400)
-        if not url or url in seen or not title or not snippet:
+        if not url or url in seen or not title or not snippet or independent_sources and is_maps_source(url):
             continue
         seen.add(url)
         out.append({"id": len(out) + 1, "url": url, "title": title, "snippet": snippet})
@@ -608,8 +614,8 @@ def _validated_venue(candidate, docs: dict, query: str, locality: str):
             "sources": [{"title": docs[i]["title"], "url": docs[i]["url"]} for i in sorted(cited)],
             "checkedAt": datetime.now(ZoneInfo("Asia/Phnom_Penh")).date().isoformat()}
 
-def _live_result(original, query, locality):
-    sources = _lookup(query, locality)
+def _live_result(original, query, locality, *, independent_sources=False):
+    sources = (_lookup(query, locality, independent_sources=True) if independent_sources else _lookup(query, locality))
     return _result_from_sources(original, query, locality, sources, _value("KAPPY_MODEL_NAME"), _guide())
 
 def _result_from_sources(original, query, locality, sources, model_name, guidance):
@@ -641,7 +647,7 @@ def _result_from_sources(original, query, locality, sources, model_name, guidanc
             "message": "Branch grounded in public search evidence. Research only; no outreach or writes were performed.",
             "venue": venues[0]}
 
-def research(inputs: list, locality: str = "Phnom Penh") -> dict:
+def research(inputs: list, locality: str = "Phnom Penh", *, independent_sources=False) -> dict:
     if not isinstance(inputs, list) or not 1 <= len(inputs) <= MAX_BATCH:
         raise ValueError(f"Enter between 1 and {MAX_BATCH} venue inputs.")
     if not isinstance(locality, str) or len(locality) > 180:
@@ -667,7 +673,8 @@ def research(inputs: list, locality: str = "Phnom Penh") -> dict:
             output.append(_demo_result(value, query, place))
         else:
             try:
-                output.append(_live_result(value, _trim(query, MAX_QUERY), place))
+                output.append(_live_result(value, _trim(query, MAX_QUERY), place,
+                                           independent_sources=independent_sources))
             except ProviderError as err:
                 message = str(err)
                 if "rate limited" in message or "request limit reached" in message or "rejected authentication" in message:

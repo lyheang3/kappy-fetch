@@ -28,7 +28,7 @@ def limited(key, cap, seconds=60):
     return entry.count > cap
 
 
-def run_research(user, inputs, locality="Phnom Penh"):
+def run_research(user, inputs, locality="Phnom Penh", *, independent_sources=False):
     if not user.is_authenticated or not Access.objects.filter(
             user_id=user.pk, user__is_active=True, state="active").exists():
         raise RequestProblem(403, "An approved Scout membership is required.")
@@ -40,7 +40,8 @@ def run_research(user, inputs, locality="Phnom Penh"):
         raise RequestProblem(503, "Research is busy. Try again shortly.")
 
     try:
-        result = research.research(inputs, locality)
+        result = (research.research(inputs, locality, independent_sources=True) if independent_sources
+                  else research.research(inputs, locality))
         if (not isinstance(result, dict) or result.get("mode") not in ("demo", "live")
                 or not isinstance(result.get("results"), list) or len(result["results"]) != len(inputs)):
             raise RequestProblem(502, "Research returned an invalid result.")

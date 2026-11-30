@@ -52,6 +52,15 @@ MIDDLEWARE = [
 ]
 DATABASES = {"default": {"ENGINE": "django.db.backends.sqlite3", "NAME": STATE / "pilot.sqlite3",
                          "OPTIONS": {"timeout": 20}}}
+CATALOG_ENABLED = bool(os.getenv("KAPPY_CATALOG_DB_NAME"))
+DATABASE_ROUTERS = ["catalog.router.CatalogRouter"]
+if CATALOG_ENABLED:
+    INSTALLED_APPS += ["django.contrib.postgres", "catalog"]
+    DATABASES["catalog"] = {
+        "ENGINE": "django.db.backends.postgresql",
+        **{key: os.getenv(f"KAPPY_CATALOG_DB_{key}", "") for key in ("NAME", "HOST", "PORT", "USER", "PASSWORD")},
+        "OPTIONS": {"connect_timeout": 3},
+    }
 TEMPLATES = [{"BACKEND": "django.template.backends.django.DjangoTemplates",
               "DIRS": [BASE_DIR / "scout/templates"], "APP_DIRS": True,
               "OPTIONS": {"context_processors": ["django.template.context_processors.request",

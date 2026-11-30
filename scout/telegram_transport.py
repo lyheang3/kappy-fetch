@@ -1,6 +1,7 @@
 """Outbound HTTPS calls for one explicitly configured Merchant Scout bot."""
 import json
 import re
+import secrets
 from http.client import HTTPException
 from urllib.error import HTTPError
 from urllib.request import Request, build_opener
@@ -11,8 +12,14 @@ from research import NoRedirect
 class TelegramError(RuntimeError):
     """A diagnostic safe to display to the operator."""
 
+    status = None
+
 
 def _api_error(code):
+    if code == 400:
+        error = TelegramError("Telegram could not accept this request.")
+        error.status = 400
+        return error
     if code == 401:
         return TelegramError("Telegram rejected the bot token. Check the server configuration.")
     if code == 403:
@@ -32,9 +39,22 @@ class TelegramClient:
         self._endpoint = "https://api.telegram.org/bot" + token
         self._opener = build_opener(NoRedirect())
 
-    def _post(self, method, payload, timeout):
-        request = Request(self._endpoint + "/" + method, data=json.dumps(payload).encode(),
-                          headers={"Content-Type": "application/json", "Accept": "application/json"})
+    def _post(self, method, payload, timeout, attachment=None):
+        content_type = "application/json"
+        data = json.dumps(payload).encode()
+        if attachment:
+            field, filename, media_type, content = attachment
+            boundary = secrets.token_hex(24)
+            parts = []
+            for key, value in payload.items():
+                parts.append(f'--{boundary}\r\nContent-Disposition: form-data; name="{key}"\r\n\r\n'.encode())
+                parts.append((value if isinstance(value, str) else json.dumps(value)).encode() + b"\r\n")
+            parts.append(f'--{boundary}\r\nContent-Disposition: form-data; name="{field}"; filename="{filename}"\r\n'
+                         f'Content-Type: {media_type}\r\n\r\n'.encode() + content + b"\r\n")
+            data = b"".join(parts) + f"--{boundary}--\r\n".encode()
+            content_type = f"multipart/form-data; boundary={boundary}"
+        request = Request(self._endpoint + "/" + method, data=data,
+                          headers={"Content-Type": content_type, "Accept": "application/json"})
         limit = 1024 * 1024
         try:
             with self._opener.open(request, timeout=timeout) as reply:
@@ -56,8 +76,10 @@ class TelegramClient:
             raise _api_error(body.get("error_code"))
         return body.get("result")
 
-    def updates(self, offset):
+    def updates(self, offset, *, buttons=False):
         payload = {"allowed_updates": ["message"], "limit": 1, "timeout": 25}
+        if buttons:
+            payload["allowed_updates"].append("callback_query")
         if offset is not None:
             if type(offset) is not int or offset < 0:
                 raise TelegramError("A nonnegative integer polling offset is required.")
@@ -68,7 +90,7 @@ class TelegramClient:
             raise TelegramError("Telegram returned an invalid update list.")
         return result
 
-    def send(self, chat_id, text):
+    def send(self, chat_id, text, keyboard=None):
         if type(chat_id) is not int or not 0 < chat_id < (1 << 52):
             raise TelegramError("A numeric private chat ID is required.")
         if not isinstance(text, str) or not 1 <= len(text) <= 4096 or not text.strip():
@@ -78,7 +100,35 @@ class TelegramClient:
                 raise TelegramError("The reply exceeds the Telegram text limit.")
         except UnicodeEncodeError:
             raise TelegramError("The reply contains invalid Unicode text.") from None
-        result = self._post("sendMessage", {"chat_id": chat_id, "text": text, "protect_content": True,
-                            "link_preview_options": {"is_disabled": True}}, timeout=15)
+        payload = {"chat_id": chat_id, "text": text, "protect_content": True,
+                   "link_preview_options": {"is_disabled": True}}
+        if keyboard:
+            payload["reply_markup"] = {"inline_keyboard": keyboard}
+        result = self._post("sendMessage", payload, timeout=15)
         if not isinstance(result, dict) or type(result.get("message_id")) is not int:
             raise TelegramError("Telegram did not confirm message delivery.")
+
+    def answer(self, callback_id, text=""):
+        if not isinstance(callback_id, str) or not 1 <= len(callback_id) <= 128:
+            raise TelegramError("Invalid Telegram selection.")
+        try:
+            result = self._post("answerCallbackQuery", {"callback_query_id": callback_id, "text": text}, timeout=8)
+        except TelegramError as exc:
+            if exc.status == 400:
+                return
+            raise
+        if result is not True:
+            raise TelegramError("Telegram did not acknowledge the selection.")
+
+    def attach(self, chat_id, kind, content, caption=""):
+        types = {"document": ("sendDocument", "venue-brief.csv", "text/csv"),
+                 "photo": ("sendPhoto", "storefront.jpg", "image/jpeg")}
+        if (type(chat_id) is not int or not 0 < chat_id < (1 << 52) or kind not in types
+                or not isinstance(content, bytes) or not 1 <= len(content) <= 4 * 1024 * 1024
+                or len(caption.encode("utf-16-le")) > 2048):
+            raise TelegramError("The attachment is invalid or too large.")
+        method, filename, media_type = types[kind]
+        result = self._post(method, {"chat_id": chat_id, "caption": caption, "protect_content": True},
+                            timeout=20, attachment=(kind, filename, media_type, content))
+        if not isinstance(result, dict) or type(result.get("message_id")) is not int:
+            raise TelegramError("Telegram did not confirm attachment delivery.")

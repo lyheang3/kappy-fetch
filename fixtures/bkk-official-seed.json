@@ -1,0 +1,20 @@
+[
+  {
+    "source_id": "official:wat:bkk1",
+    "key_hint": "wat-chocolate-bkk1",
+    "name": "WAT Chocolate Store & Café",
+    "address": "#64 Street 360, BKK1",
+    "category": "Café",
+    "source_url": "https://www.watchocolate.com/store",
+    "aliases": ["WAT Chocolate", "WAT Chocolate BKK1"]
+  },
+  {
+    "source_id": "official:wild:phnom-penh",
+    "key_hint": "wild-phnom-penh",
+    "name": "WILD Phnom Penh",
+    "address": "13Y Street 830, BKK1",
+    "category": "Restaurant",
+    "source_url": "https://wild-restaurants.com/phnom-penh/",
+    "aliases": ["WILD"]
+  }
+]

@@ -1,0 +1,4 @@
+-r requirements.txt
+psycopg==3.3.9
+Pillow==13.0.0
+typing-extensions==4.16.0; python_version < "3.13"

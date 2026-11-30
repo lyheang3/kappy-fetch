@@ -1,10 +1,44 @@
 # Merchant Scout release checkpoints
 
+<<<<<<< HEAD
 ## Documentation cleanup — 2026-11-30, Phnom Penh
 
 The README now leads to the four operating guides under `docs/`. Earlier verification is linked from this checkpoint and stored under `docs/archive/`. Removed the original unzip instructions, which described the pre-authentication setup.
 
 `python3 scripts/handoff_preflight.py` and `git diff --check` passed. All 29 relative Markdown links and heading anchors resolved. The Telegram and live provider gates below remain pending.
+=======
+## Catalog bot enabled in kappy-fetch — 2026-11-30, 20:37 Phnom Penh
+
+- Moved the catalog upgrade from the isolated review copy into `/home/lyh/kappy/kappy-fetch`. The live Telegram worker now uses this checkout and its own `.venv`. Added `/info` and the Information only button for sourced text without CSV or image lookup. Legacy research, web service, and existing accounts remain in place.
+- Provisioned a dedicated PostgreSQL 16 user service, accessible only by Unix socket under the operator's runtime directory. Restored the two verified seed branches as a nonsuperuser and checked searches for WAT BKK1 and WILD. The additional private `catalog.env` contains only database settings. The existing bot `.env` and SQLite state were reused.
+- Ran `python -m unittest discover -s tests -q` (**49/49**), `python manage.py test catalog scout -v 1` (**47/47**) against disposable databases, preflight, evidence fixtures (**10/10**), `pip check`, and `git diff --check`.
+- Restarted `kappy-telegram.service` and confirmed the live-mode process runs from `kappy-fetch` with the catalog enabled. Telegram `setMyCommands` followed by `getMyCommands` verified the command list for one approved private chat. Starting the bot still uses the existing manual startup policy. No test messages, live Gemini calls, or Cloudflare changes.
+- Send `/start` in the approved private chat to display fresh buttons. No bulk district data was added beyond the two verified branches. End-to-end delivery still needs a message sent by the approved member.
+
+## Phnom Penh catalog upgrade — 2026-11-30, Phnom Penh
+
+- Staged in `/home/lyh/kappy/merchant-scout/catalog-upgrade` from `ac2110b`, separate from the running website and Telegram checkout. Added an optional PostgreSQL catalog and kept users, sessions, limits, and history in SQLite. Import, verification, brand grouping, close and photo permission workflows are documented in `CATALOG.md`.
+- Added the Telegram Search venues, Browse batches and Find photos menus. Existing text commands remain available. The new flow checks the selected branch, sends a sourced CSV, and fetches only approved photos in memory. Maps listing content is excluded before catalog extraction. Photo rights, private chat membership, expired/reused buttons and attachment behavior are covered by tests.
+- Verified WAT BKK1 and WILD Phnom Penh against their official branch pages. Approved both in an isolated BKK catalog. Restored the schema and both reviewed records from `test-results/bkk-official.dump` as a nonsuperuser and verified a filtered search. The private backup is ignored by Git and contains no SQLite accounts, sessions, or photographs.
+- Imported the 12 workbook fixtures separately. The identical rerun added zero rows and restore retained all twelve stable keys. Real Osmium extraction/filtering imported exactly one eligible inside-district venue from a synthetic three-record file. The live Geofabrik download timed out after 2.8 MB of 41.4 MB, its mirror did not resolve, and the one boundary metadata request returned 406. No citywide OSM data was imported.
+- `python -m unittest discover -s tests -q`: **49/49**. `python manage.py test catalog scout -v 1` with disposable PostgreSQL/SQLite: **46/46**. `manage.py makemigrations --check --dry-run`, `pip check`, `scripts/handoff_preflight.py`, evidence self-test **10/10**, and `git diff --check` passed.
+- One read-only image query on the existing local SearXNG returned **10 results**. No real Telegram messages, Gemini calls, image uploads, edits to production data, or changes to running units/Cloudflare were made. The release still needs a dedicated staging bot smoke test and a complete district extract with a checked boundary before bulk rollout.
+
+## Homeserver Telegram `.env` — 2026-11-30, 15:25 Phnom Penh
+
+- Moved the operator's ignored `.env` to `~/.config/kappy-scout/.env` with mode `600` and kept the checkout's `.env` as an ignored symlink to that private file. No configuration values were changed.
+- Validated systemd `EnvironmentFile` parsing and startup checks in a transient unit. The file points to loopback SearXNG on `8088` and the local OpenAI-compatible endpoint on `8045`, has a positive model-call cap, and maps one active Scout account. The gateway's authenticated model list contains the configured model ID. Telegram `getMe` and `getWebhookInfo` confirmed a valid bot and no active webhook or pending updates before startup.
+- Added `~/.config/systemd/user/kappy-telegram.service`, running `manage.py telegram_scout --poll` from `kappy-fetch` (`ac2110b`). `systemd-analyze --user verify`, user daemon reload and `systemctl --user start kappy-telegram.service` succeeded. The worker reported live mode and remained active. The unit is not enabled at boot and does not auto-restart on a provider failure.
+- Website still loads its search-only configuration separately. No message or Gemini generation was initiated for this setup. A private chat test sent by the mapped member is needed to verify live reply delivery and Gemini output. Use `systemctl --user stop kappy-telegram.service` to stop polling.
+
+## Homeserver SearXNG — 2026-11-30, 15:23 Phnom Penh
+
+- Installed official SearXNG `2026.11.30-ac80ddb03` in Docker as `kappy-searxng`, pinned to `sha256:7d1e975e820c560e7779ed6b6e60d813027211b43114f2cc2b41ce4b065f5f23`. Host port `8080` is in use. Docker publishes only `127.0.0.1:8088` with restart policy `unless-stopped`.
+- Configuration lives in `~/.config/kappy-scout/searxng/`. The JSON search endpoint is `http://127.0.0.1:8088/search`. `~/.config/kappy-scout/search.env` exports that endpoint when sourced with `set -a`. `~/.config/systemd/user/kappy-scout.service.d/search.conf` loads it for the web service. Source `search.env` when launching the Telegram worker to use the same backend.
+- `python3 scripts/handoff_preflight.py` passed with 12 shared IDs. `env -i PATH="$PATH" HOME="$HOME" python3 -m unittest discover -s tests -q` passed 48/48. One live `research.research(['WILD Phnom Penh'])` smoke on `ac2110b` returned 8 links including the official domain. Scout marked the result unverified because this ran without a model.
+- `systemctl --user daemon-reload` and `systemctl --user restart kappy-scout.service` passed. The existing deployed checkout remains `86e40dd` and its effective environment now contains the search URL. Guest `/api/config` returned 401. `docker restart kappy-searxng` followed by `curl -fsS http://127.0.0.1:8088/healthz` returned 200 after startup. Both service listeners remain loopback-only. Reboot not tested.
+- Scope was search only. Gemini, Places and live Telegram were not configured or exercised. No token, account, Cloudflare, DNS or workbook changes. To revert the web integration, remove only `search.conf`, then daemon-reload and restart Scout. `docker stop kappy-searxng` stops the search container separately.
+>>>>>>> 4d9a511 (Add venue catalog and Telegram integration)
 
 ## Telegram research worker — 2026-11-30, Phnom Penh
 

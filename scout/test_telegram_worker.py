@@ -161,6 +161,9 @@ class StopPolling(Exception):
 
 class TelegramPollingTests(SimpleTestCase):
     def setUp(self):
+        feature = self.settings(CATALOG_ENABLED=False)
+        feature.enable()
+        self.addCleanup(feature.disable)
         directory = TemporaryDirectory()
         self.addCleanup(directory.cleanup)
         self.state = Path(directory.name)

@@ -6,6 +6,7 @@ import os
 import time
 
 from django.contrib.auth.models import User
+from django.conf import settings
 from django.db import close_old_connections
 
 from server import RequestProblem
@@ -42,11 +43,14 @@ def member_bindings(raw):
     return members
 
 
-def dispatch(update, members, send):
-    message = update.get("message")
+def dispatch(update, members, send, catalog=None):
+    callback = update.get("callback_query") if catalog else None
+    message = callback.get("message") if isinstance(callback, dict) else update.get("message")
     if not isinstance(message, dict) or "business_connection_id" in message or "sender_chat" in message:
         return
-    chat, sender, text = message.get("chat"), message.get("from"), message.get("text")
+    chat = message.get("chat")
+    sender = callback.get("from") if isinstance(callback, dict) else message.get("from")
+    text = callback.get("data") if isinstance(callback, dict) else message.get("text")
     if not isinstance(chat, dict) or not isinstance(sender, dict) or not isinstance(text, str):
         return
     uid = sender.get("id")
@@ -57,6 +61,8 @@ def dispatch(update, members, send):
     if user is None:
         return
     generation = user.access.generation
+    if catalog and catalog.handle(user, uid, generation, text, callback):
+        return
     try:
         inputs, locality = parse_message(text)
     except ValueError as exc:
@@ -75,6 +81,10 @@ def dispatch(update, members, send):
 
 
 def poll(client, members, state):
+    catalog = None
+    if settings.CATALOG_ENABLED:
+        from catalog.bot import CatalogChat
+        catalog = CatalogChat(client)
     cursor = state / f"telegram-{client.bot_id}.cursor"
     offset, claimed_at = None, 0.0
     if cursor.exists():
@@ -91,7 +101,8 @@ def poll(client, members, state):
         # Telegram can reset the ID sequence after an idle week; pending updates expire within a day.
         if time.time() - claimed_at >= UPDATE_LIFETIME:
             offset = None
-        for update in client.updates(offset):
+        updates = client.updates(offset, buttons=True) if catalog else client.updates(offset)
+        for update in updates:
             update_id = update.get("update_id") if isinstance(update, dict) else None
             if type(update_id) is not int or update_id < 0:
                 raise TelegramError("Telegram returned an invalid update identifier.")
@@ -104,4 +115,7 @@ def poll(client, members, state):
                 file.flush()
                 os.fsync(file.fileno())
             temporary.replace(cursor)
-            dispatch(update, members, client.send)
+            if catalog:
+                dispatch(update, members, client.send, catalog)
+            else:
+                dispatch(update, members, client.send)

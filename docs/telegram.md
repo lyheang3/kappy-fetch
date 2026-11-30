@@ -1,5 +1,10 @@
 # Merchant Scout on Telegram
 
+With the optional PostgreSQL catalog enabled, send `/start` for the search,
+information-only, photos, and batches buttons. See [catalog setup](CATALOG.md) for verified
+branch choices, CSV briefs, and photo delivery. The original text workflow
+described here also works without the catalog.
+
 Approved teammates can send a venue name or full Google Maps link in a private chat. Replies use the same branch matching and evidence checks as the web workspace. Each matched brief includes the stable record key, checked date, sourced fields, professional contact purposes and available photo reference links. Teammates can open the web workspace for CSV/JSON exports or eligible opt-in Places previews. Telegram delivers text and links only.
 
 ## Preview one reply locally

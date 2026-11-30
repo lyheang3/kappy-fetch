@@ -1,0 +1,15 @@
+[Unit]
+Description=KAPPY Scout private PostgreSQL catalog
+
+[Service]
+Type=notify
+RuntimeDirectory=kappy-catalog-postgres
+RuntimeDirectoryMode=0700
+UMask=0077
+ExecStart=/usr/lib/postgresql/16/bin/postgres -D %h/.local/state/kappy-catalog-postgres -k %t/kappy-catalog-postgres -p 55441 -c listen_addresses= -c unix_socket_permissions=0700 -c hba_file=%h/.local/state/kappy-catalog-postgres/catalog_hba.conf -c ident_file=%h/.local/state/kappy-catalog-postgres/catalog_ident.conf
+Restart=on-failure
+RestartSec=2
+NoNewPrivileges=true
+
+[Install]
+WantedBy=default.target

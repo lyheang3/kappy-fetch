@@ -63,6 +63,27 @@ class TelegramTransportTests(unittest.TestCase):
                 self.client.updates(offset)
         self.open.assert_not_called()
 
+    def test_catalog_buttons_and_multipart_attachments(self):
+        self.response({"ok": True, "result": []})
+        self.client.updates(None, buttons=True)
+        self.assertEqual(json.loads(self.open.call_args.args[0].data)["allowed_updates"], ["message", "callback_query"])
+        keyboard = [[{"text": "Search venues", "callback_data": "v:test"}]]
+        self.response({"ok": True, "result": {"message_id": 2}})
+        self.client.send(41, "Choose", keyboard)
+        self.assertEqual(json.loads(self.open.call_args.args[0].data)["reply_markup"], {"inline_keyboard": keyboard})
+        for kind, api, filename in (("document", "sendDocument", "venue-brief.csv"), ("photo", "sendPhoto", "storefront.jpg")):
+            self.response({"ok": True, "result": {"message_id": 3}})
+            self.client.attach(41, kind, b"sample", "Source and attribution")
+            request = self.open.call_args.args[0]
+            self.assertTrue(request.full_url.endswith("/" + api))
+            self.assertTrue(request.get_header("Content-type").startswith("multipart/form-data; boundary="))
+            self.assertIn(f'name="{kind}"; filename="{filename}"'.encode(), request.data)
+            self.assertIn(b"sample", request.data)
+            self.assertIn(b"protect_content", request.data)
+        self.response({"ok": True, "result": True})
+        self.client.answer("callback-1", "Choose again")
+        self.assertEqual(json.loads(self.open.call_args.args[0].data)["callback_query_id"], "callback-1")
+
     def test_redacted_api_and_transport_failures_without_retry(self):
         for code, hint in ((401, "token"), (403, "denied"), (409, "conflict"), (429, "rate-limited")):
             self.open.side_effect = HTTPError("https://example.test/" + TOKEN, code, TOKEN, {}, io.BytesIO())
