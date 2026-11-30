@@ -42,6 +42,9 @@ types, and report only evidence and public professional/venue contact informatio
 class ProviderError(RuntimeError):
     pass
 
+class ModelOutputError(ProviderError):
+    pass
+
 class NoRedirect(HTTPRedirectHandler):
     def redirect_request(self, req, fp, code, msg, headers, newurl):
         return None
@@ -94,6 +97,17 @@ def _provider_url(raw: str) -> str:
     except ValueError:
         raise ProviderError("Invalid configured provider URL.") from None
     return raw
+
+def validate_provider_config():
+    endpoint = _value("KAPPY_MODEL_URL")
+    if not endpoint:
+        return
+    cap = os.getenv("KAPPY_MODEL_MAX_CALLS", "")
+    if not _value("KAPPY_MODEL_NAME") or not re.fullmatch(r"[0-9]{1,6}", cap) or int(cap) < 1:
+        raise ValueError("A configured model needs its exact approved model ID and a positive KAPPY_MODEL_MAX_CALLS cap")
+    parsed = urlsplit(_provider_url(endpoint))
+    if parsed.query or (parsed.scheme != "https" and parsed.hostname not in {"127.0.0.1", "localhost", "::1"}):
+        raise ValueError("A remote model endpoint must use HTTPS without query credentials")
 
 def _request_json(url: str, payload=None, secret: str = "", timeout: int = 12) -> dict:
     headers = {"Accept": "application/json", "User-Agent": "KAPPY-Prospecting/0.1"}
@@ -350,7 +364,9 @@ Output only a JSON object: {"candidates":[{"source_id":1,"name":"literal venue n
 Supported fields: regular_hours, kitchen_hours, pickup_hours, delivery_hours, menu_items,
 price_examples, occasion, outdoor, accessibility, booking, pets, smoking, operating_status,
 partner, stamps, public_deal. Name and address must be found together in source_id. If more than
-one branch is plausible give all candidates. Avoid loose candidates for exactly scoped queries.
+one branch is plausible give each candidate once. Avoid loose candidates for exactly scoped queries.
+Copy each numeric source_id from the supplied sources. Use empty arrays for unsupported claims,
+contacts and photos.
 Every claim, contact and photo must quote exact text from its own source, which must establish
 the same branch. Avoid direct personal contact details; favor official venue phone or role email.
 Do not infer permission to use a photo, recurring pet policy from an event, or a deal's live status.
@@ -369,12 +385,11 @@ def _take_model_call():
             raise ProviderError("Configured model request limit reached for this run.")
         _model_calls += 1
 
-def _ask_model(query, locality, documents):
-    model = _value("KAPPY_MODEL_NAME")
+def _ask_model(query, locality, documents, model, guidance):
     endpoint = _value("KAPPY_MODEL_URL")
     if not (model and endpoint):
         return None
-    policy = MACHINE_PROMPT + "\n\nOptional editorial guidance:\n" + _guide()
+    policy = MACHINE_PROMPT + "\n\nOptional editorial guidance:\n" + guidance
     args = {"model": model, "temperature": 0, "max_tokens": 1800,
             "messages": [{"role": "system", "content": policy},
                          {"role": "user", "content": json.dumps({"query": query, "locality": locality,
@@ -393,15 +408,18 @@ def _ask_model(query, locality, documents):
             raise TypeError
         return parsed
     except (TypeError, ValueError, KeyError, IndexError):
-        raise ProviderError("Local model returned unusable structured evidence.") from None
+        raise ModelOutputError("The model returned unreadable evidence. Open the research leads to review this branch.") from None
 
 def _source_text(source: dict) -> str:
     return source["title"] + " " + source["snippet"]
 
 def _source_for(obj, documents: dict, name: str, address: str):
-    if not isinstance(obj, dict) or type(obj.get("source_id")) is not int:
+    if not isinstance(obj, dict):
         return None
-    source = documents.get(obj["source_id"])
+    source_id = obj.get("source_id")
+    if isinstance(source_id, str) and re.fullmatch(r"[1-9][0-9]?", source_id):
+        source_id = int(source_id)
+    source = documents.get(source_id) if type(source_id) is int else None
     if not source:
         return None
     body = _source_text(source)
@@ -456,7 +474,7 @@ def _result_relevant(query: str, doc_name: str, address: str, locality: str) -> 
     return bool((_parts(query) & _parts(doc_name)) - {"the", "cafe", "restaurant", "phnom", "penh", "cambodia", "bkk", "bkk1"})
 
 ROLE_WORD = re.compile(r"\b(?:owner|co-owner|founder|co-founder|general manager|manager)\b", re.I)
-PHONE_CONTEXT = re.compile(r"\b(?:reservations?|booking|book|contact|phone|tel|call|hotline)\b", re.I)
+PHONE_CONTEXT = re.compile(r"\b(?:reservations?|bookings?|book|reserve|contact|phone|tel|call|hotline)\b", re.I)
 PHOTO_CONTEXT = re.compile(r"\b(?:photos?|gallery|images?|pictures?)\b", re.I)
 WORK_EMAIL = re.compile(r"(?:info|hello|contact|business|sales|team|office|reservations?|bookings?|enquiries|admin|marketing)@[a-z0-9.-]+\.[a-z]{2,}", re.I)
 ROLE_LABELS = {"owner": "Owner", "manager": "Manager", "reservations": "Reservations", "venue contact": "Venue contact"}
@@ -474,6 +492,15 @@ CONTEXT_HINTS = {
 EVENT_MARKER = re.compile(r"\b(?:event|doggy day|one[- ]off|festival)\b", re.I)
 CONTACT_VALUE = re.compile(r"[^\W_\d][^\W_\d.'’-]*(?:\s+[^\W_\d][^\W_\d.'’-]*){0,4}\Z")
 FORBIDDEN_CONTACT_CONTEXT = re.compile(r"\b(?:private|personal|residential|home address|whatsapp personal)\b", re.I)
+
+def _business_contact_role(source, value):
+    purpose = r"(?:reservations?|bookings?|(?:book|reserve) (?:a|your) table)"
+    # Bind the purpose to this contact even when the extracted quote starts just after the label.
+    contact = re.escape(" ".join(value.split()))
+    label = rf"\b{purpose}\b(?:[\s,:-]+(?:only|please|call|phone|email|tel|hotline|at|on))*[\s,:-]*{contact}"
+    suffix = rf"{contact}[\s,(]+(?:for (?:table )?{purpose}|to (?:book|reserve))\b"
+    text = " ".join(_source_text(source).split())
+    return "Reservations" if re.search(label + "|" + suffix, text, re.I) else "Venue contact"
 
 def _validated_venue(candidate, docs: dict, query: str, locality: str):
     if not isinstance(candidate, dict):
@@ -553,10 +580,10 @@ def _validated_venue(candidate, docs: dict, query: str, locality: str):
         elif channel == "business_phone" and PHONE_CONTEXT.search(quote) and re.fullmatch(r"\+?[\d ().-]{7,25}", value):
             if not 7 <= len(re.sub(r"\D", "", value)) <= 15:
                 continue
-            contacts.append(_contact("Venue contact", "Business phone", value, src["url"]))
+            contacts.append(_contact(_business_contact_role(src, value), "Business phone", value, src["url"]))
         elif (channel == "business_email" and PHONE_CONTEXT.search(quote) and WORK_EMAIL.fullmatch(value)
               and value.split("@")[-1].lower() == _trusted_domain(src["url"])):
-            contacts.append(_contact("Venue contact", "Business email", value, src["url"]))
+            contacts.append(_contact(_business_contact_role(src, value), "Business email", value, src["url"]))
         else:
             continue
         cited.add(src["id"])
@@ -583,11 +610,17 @@ def _validated_venue(candidate, docs: dict, query: str, locality: str):
 
 def _live_result(original, query, locality):
     sources = _lookup(query, locality)
+    return _result_from_sources(original, query, locality, sources, _value("KAPPY_MODEL_NAME"), _guide())
+
+def _result_from_sources(original, query, locality, sources, model_name, guidance):
     if not sources:
         return {"input": original, "status": "unverified",
                 "message": "The configured search returned no usable public branch evidence."}
     leads = [{"title": doc["title"], "url": doc["url"]} for doc in sources]
-    model = _ask_model(query, locality, sources)
+    try:
+        model = _ask_model(query, locality, sources, model_name, guidance)
+    except ModelOutputError as err:
+        return {"input": original, "status": "unverified", "sources": leads, "message": str(err)}
     if model is None:
         return {"input": original, "status": "unverified", "sources": leads,
                 "message": "Public leads found. Configure a local model for structured extraction, or open the leads to review manually."}
@@ -597,7 +630,7 @@ def _live_result(original, query, locality):
         venue = _validated_venue(candidate, docs, query, locality)
         if venue:
             matches[venue["id"]] = venue
-    venues = list(matches.values())
+    venues = sorted(matches.values(), key=lambda venue: (venue["name"].casefold(), venue["address"].casefold()))
     if len(venues) > 1:
         return {"input": original, "status": "ambiguous", "message": "Multiple branch matches found. Choose one before recording data.",
                 "candidates": [_candidate(v["name"], v["address"]) for v in venues], "sources": leads}
@@ -637,7 +670,7 @@ def research(inputs: list, locality: str = "Phnom Penh") -> dict:
                 output.append(_live_result(value, _trim(query, MAX_QUERY), place))
             except ProviderError as err:
                 message = str(err)
-                if "rate limited" in message or "request limit reached" in message:
+                if "rate limited" in message or "request limit reached" in message or "rejected authentication" in message:
                     paused = message
                 output.append({"input": value, "status": "error", "message": message})
     return {"mode": mode, "results": output}

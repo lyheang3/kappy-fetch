@@ -1,0 +1,154 @@
+/* Account pages share the workspace's colors, type, focus and control styles. */
+.account-surface { min-height: 100vh; min-height: 100dvh; }
+.account-layout {
+  --panel-gap: clamp(1.25rem, 2.5vw, 2rem);
+  padding-block: clamp(1.75rem, 5vw, 4.5rem);
+}
+.access-layout {
+  display: grid;
+  grid-template-columns: 1.1fr 1fr;
+  width: min(100%, 66rem);
+  margin: clamp(.5rem, 4vw, 3rem) auto;
+  border: 1px solid var(--line);
+  border-radius: var(--radius);
+  overflow: hidden;
+  background: var(--surface);
+}
+.access-cover {
+  position: relative;
+  display: flex;
+  flex-direction: column;
+  justify-content: space-between;
+  gap: 2.5rem;
+  min-width: 0;
+  min-height: 31rem;
+  overflow: hidden;
+  color: var(--ink-secondary);
+  background: var(--banner-bg);
+}
+.cover-heading { padding: clamp(1.5rem, 3.5vw, 3.5rem) clamp(1.5rem, 3.5vw, 3.5rem) 0; }
+.cover-location {
+  display: inline-flex;
+  align-items: center;
+  gap: .4rem;
+  font: 650 .72rem/1.3 var(--mono);
+  letter-spacing: .08em;
+  text-transform: uppercase;
+}
+.cover-location svg { width: 1rem; fill: none; stroke: currentColor; stroke-width: 1.7; }
+.cover-title {
+  margin: 1.6rem 0 .8rem;
+  font: 650 clamp(2.75rem, 4.2vw, 4.25rem)/.98 var(--display);
+  letter-spacing: -.067em;
+  text-wrap: balance;
+}
+.cover-copy { margin: 0; max-width: 32ch; line-height: 1.6; font-size: 1rem; }
+.cover-scene {
+  width: 100%;
+  height: clamp(12.5rem, 21vw, 16rem);
+  object-fit: cover;
+  object-position: 72% center;
+  display: block;
+  filter: grayscale(1) contrast(1.25) brightness(1.14);
+  mix-blend-mode: multiply;
+  mask-image: linear-gradient(to bottom, transparent 0%, black 18%);
+}
+.access-panel { align-self: center; min-width: 0; padding: clamp(1.5rem, 4.2vw, 4rem); }
+.access-panel h1, .account-heading h1 {
+  color: var(--ink);
+  font: 650 clamp(2.2rem, 4vw, 3.6rem)/1.03 var(--display);
+  letter-spacing: -.06em;
+  margin: 0;
+  text-wrap: balance;
+}
+.access-lede, .account-heading p, .invitation-card > p, .history-empty p {
+  color: var(--muted);
+  font-size: .96rem;
+  line-height: 1.6;
+  margin: .8rem 0 1.6rem;
+}
+.access-form { display: grid; gap: 1.12rem; }
+.access-form label { display: block; font-weight: 650; margin: 0 0 .4rem; }
+.access-form input {
+  width: 100%;
+  min-width: 0;
+  min-height: 2.8rem;
+  padding: .65rem .78rem;
+  background: var(--surface);
+  color: var(--ink);
+  border: 1px solid var(--control-line);
+  border-radius: .48rem;
+  font: inherit;
+  font-size: 1rem;
+}
+.access-form .primary, .access-panel > .primary { min-height: 2.9rem; margin: .3rem 0 0; }
+.access-panel > .primary, .history-panel .outline-button { text-decoration: none; }
+.access-help, .access-back { margin: 1.35rem 0 0; }
+.access-help { padding-top: 1rem; border-top: 1px solid var(--line); color: var(--muted); font-size: .84rem; line-height: 1.55; }
+.access-back { display: inline-flex; align-items: center; min-height: 2.75rem; font-size: .9rem; }
+.field-hint, .field-error { margin: .4rem 0 0; font-size: .84rem; line-height: 1.45; }
+.field-hint { color: var(--muted); }
+.field-error { color: var(--danger); }
+.field-error ul { padding: 0; margin: 0; list-style: none; }
+.access-form input[aria-invalid="true"] { border-color: var(--danger); }
+.access-panel > .form-error { margin: 0 0 1rem; }
+.account-heading { margin: 0 0 var(--panel-gap); }
+.account-heading p { max-width: 65ch; margin-bottom: 0; }
+.team-grid { display: grid; align-items: start; grid-template-columns: minmax(15rem, .65fr) minmax(0, 1.45fr); gap: var(--panel-gap); }
+.invitation-card, .panel-heading { padding: var(--panel-gap); }
+.account-layout h2, .account-layout h3 { color: var(--ink); margin: 0; line-height: 1.25; letter-spacing: -.027em; }
+.account-layout h2 { font-size: 1.34rem; }
+.account-layout h3 { font-size: 1rem; }
+.member-list, .activity-list, .history-list { list-style: none; margin: 0; padding: 0; }
+.member-row, .history-list li, .activity-list li {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  justify-content: space-between;
+  gap: .75rem 1rem;
+  margin: 0;
+  border-top: 1px solid var(--line);
+  padding: 1rem var(--panel-gap);
+  overflow-wrap: anywhere;
+}
+.member-summary { min-width: 0; }
+.member-meta { display: flex; flex-wrap: wrap; align-items: center; gap: .5rem; color: var(--muted); margin: .4rem 0 0; font-size: .84rem; }
+.access-state, .run-mode, .row-total {
+  display: inline-flex;
+  align-items: center;
+  padding: .22rem .5rem;
+  border-radius: .3rem;
+  color: var(--muted);
+  background: var(--canvas);
+  font-size: .76rem;
+  font-weight: 650;
+}
+.access-state[data-state="active"], .run-mode { color: var(--ink-secondary); background: var(--tint); }
+.access-state[data-state="deactivated"] { color: var(--danger); background: var(--danger-light); }
+.panel-heading, .account-actions { display: flex; flex-wrap: wrap; align-items: center; gap: .65rem; }
+.member-row .form-error { width: 100%; }
+.audit-panel { margin-top: var(--panel-gap); }
+.activity-list li > div, .run-data { display: flex; align-items: baseline; flex-wrap: wrap; gap: .35rem .72rem; min-width: 0; }
+.activity-list li > div > span, .activity-list time, .run-data time, .run-note { font-size: .85rem; color: var(--muted); }
+.activity-list time, .run-data time { font-variant-numeric: tabular-nums; }
+.history-empty { padding: clamp(2rem, 6vw, 4rem) var(--panel-gap); border-top: 1px solid var(--line); text-align: center; }
+.history-empty p { margin: .55rem 0 1rem; }
+.invitation-card .invitation-result:not(:empty) { padding: .8rem; border: 1px solid var(--line); border-radius: .5rem; background: var(--tint); color: var(--ink-secondary); font-size: .84rem; }
+.invitation-result { overflow-wrap: anywhere; user-select: all; }
+.invitation-card .invitation-result:empty { display: none; }
+.account-actions .outline-button, .history-panel .outline-button { display: inline-flex; min-height: 2.75rem; align-items: center; }
+.account-actions [data-action="disable"] { color: var(--danger); }
+@media (max-width: 760px) {
+  .access-layout { grid-template-columns: minmax(0, 1fr); max-width: 34rem; margin: 0 auto; }
+  .access-cover { min-height: 0; height: 8.5rem; flex-direction: row; align-items: center; gap: 0; }
+  .cover-heading { z-index: 1; flex: none; padding: 0 1rem 0 1.5rem; }
+  .cover-title { margin: .5rem 0 0; max-width: 8ch; font-size: 2rem; letter-spacing: -.045em; }
+  .cover-copy { display: none; }
+  .cover-scene { position: absolute; inset: 0 0 0 auto; width: 58%; height: 100%; object-position: 80% center; mask-image: linear-gradient(to right, transparent 0%, black 36%); }
+  .access-panel { padding: 1.6rem; }
+  .team-grid { grid-template-columns: minmax(0, 1fr); }
+}
+@media (max-width: 420px) {
+  .member-row { display: grid; }
+  .account-layout { padding-block: 1.4rem; }
+}

@@ -26,7 +26,7 @@ let activeMode = null;
 let current = [];
 let busy = false;
 let batchLocality = '';
-let editingCandidate = null;
+let reviewOnly = false;
 
 function node(tag, cls, content) {
   const el = document.createElement(tag);
@@ -95,7 +95,8 @@ function updateCount() {
   $('input-count').textContent = `${n} ${n === 1 ? 'venue' : 'venues'} · up to ${config.maxBatch}`;
 }
 
-function error(message) {
+function error(message, invalidInput = false) {
+  input.setAttribute('aria-invalid', String(invalidInput));
   $('form-error').textContent = message;
   $('form-error').hidden = !message;
 }
@@ -108,24 +109,25 @@ function loadSample() {
   input.focus();
 }
 
-function setBusy(active, index = null) {
+function setBusy(active) {
   busy = active;
-  editingCandidate = active ? index : null;
   $('submit-button').disabled = active;
   $('sample-button').disabled = active;
-  $('empty-sample').disabled = active;
   $('export-csv').disabled = active;
   $('export-json').disabled = active;
   $('submit-label').textContent = active ? 'Researching…' : 'Research venues';
   $('submit-icon').textContent = active ? '' : '→';
   $('submit-icon').className = active ? 'spinner' : '';
+  input.readOnly = active;
+  locality.readOnly = active;
+  $('show-all').disabled = active;
+  $('show-review').disabled = active;
   list.setAttribute('aria-busy', String(active));
   list.querySelectorAll('button.candidate-button').forEach((button) => { button.disabled = active; });
 }
 
-function detail(title, content, open = false) {
+function detail(title, content) {
   const d = node('details', 'details-block');
-  d.open = open;
   append(d, node('summary', '', title), content);
   return d;
 }
@@ -145,7 +147,7 @@ function renderFields(fields) {
     append(item, heading, node('p', '', text(field.value) || 'Not verified'), link('Evidence ↗', field.sourceUrl, 'tiny-link'));
     return item;
   });
-  return detail(`Venue details (${fields.length})`, append(node('div', 'details-content'), ul), true);
+  return detail(`Venue details (${fields.length})`, append(node('div', 'details-content'), ul));
 }
 
 function renderContacts(contacts) {
@@ -308,6 +310,7 @@ function renderSources(sources, checkedAt, leads = false) {
 
 function renderResult(result, index) {
   const card = node('article', 'card result-card');
+  card.dataset.status = result.status;
   const top = node('div', 'result-top');
   const title = node('div');
   const venue = result.venue && typeof result.venue === 'object' ? result.venue : null;
@@ -347,18 +350,24 @@ function renderResult(result, index) {
   return card;
 }
 
-function render() {
-  list.replaceChildren(...current.map(renderResult));
+function updateResults() {
+  const matched = current.filter(result => result.status === 'matched' && result.venue).length;
+  const remaining = current.length - matched;
+  if (!remaining || !matched) reviewOnly = false;
   $('empty-state').hidden = current.length > 0 || busy;
-  exportActions.hidden = !current.some((result) => result.status === 'matched' && result.venue);
-  if (!busy) {
-    const matched = current.filter((result) => result.status === 'matched').length;
-    const remaining = current.length - matched;
-    runStatus.textContent = current.length ? `${matched} of ${current.length} matched${remaining ? ` · ${remaining} need review` : ''}${activeMode === 'demo' ? ' · Demo fixtures, not checked live' : ''}` : '';
-  }
+  exportActions.hidden = !matched;
+  $('result-filters').hidden = !matched || !remaining;
+  $('show-all').setAttribute('aria-pressed', String(!reviewOnly));
+  $('show-review').setAttribute('aria-pressed', String(reviewOnly));
+  $('show-review').textContent = `Unresolved branches (${remaining})`;
+  Array.from(list.children).forEach((card, index) => {
+    card.hidden = reviewOnly && current[index].status === 'matched';
+  });
+  runStatus.textContent = current.length ? `${matched} of ${current.length} matched${remaining ? ` · ${remaining} unresolved` : ''}${activeMode === 'demo' ? ' · Demo fixtures, not checked live' : ''}` : '';
 }
 
 async function readResponse(response) {
+  if (response.status === 401) throw new Error('Your session has ended. Sign in again to continue.');
   let payload;
   try { payload = await response.json(); }
   catch { throw new Error('The research server returned an unreadable response.'); }
@@ -369,12 +378,12 @@ async function readResponse(response) {
 async function research(queries, slot = null) {
   if (busy) return;
   error('');
-  if (!queries.length) { error('Enter at least one venue name or Maps link.'); input.focus(); return; }
-  if (queries.length > config.maxBatch) { error(`Research up to ${config.maxBatch} venues per batch.`); input.focus(); return; }
-  if (queries.some((q) => [...q].length > 2048)) { error('One entry is over 2,048 characters. Try a shorter Maps link or a venue name.'); input.focus(); return; }
+  if (!queries.length) { error('Enter at least one venue name or Maps link.', true); input.focus(); return; }
+  if (queries.length > config.maxBatch) { error(`Research up to ${config.maxBatch} venues per batch.`, true); input.focus(); return; }
+  if (queries.some((q) => [...q].length > 2048)) { error('One entry is over 2,048 characters. Try a shorter Maps link or a venue name.', true); input.focus(); return; }
   const place = slot === null ? locality.value.trim() || 'Phnom Penh' : batchLocality;
-  setBusy(true, slot);
-  render();
+  setBusy(true);
+  $('empty-state').hidden = true;
   runStatus.textContent = slot === null ? `Researching ${queries.length} ${queries.length === 1 ? 'venue' : 'venues'}…` : 'Checking that branch…';
   let succeeded = false;
   try {
@@ -389,24 +398,43 @@ async function research(queries, slot = null) {
     if (payload.mode === 'live' || payload.mode === 'demo') setMode(payload.mode, config.modelEnabled);
     const results = arr(payload.results);
     if (!results.length) throw new Error('The server did not return readable venue results.');
-    if (slot === null) { current = results; batchLocality = place; }
-    else current.splice(slot, 1, results[0]);
+    if (slot === null) {
+      current = results;
+      batchLocality = place;
+      reviewOnly = false;
+      list.replaceChildren(...current.map(renderResult));
+    } else {
+      current[slot] = results[0];
+      list.children[slot].replaceWith(renderResult(results[0], slot));
+    }
     succeeded = true;
   } catch (err) {
-    error(err instanceof Error ? err.message : 'Research failed. Please try again.');
+    const message = err.name === 'TimeoutError' ? 'Research timed out. Try again with fewer venues.'
+      : err instanceof TypeError ? 'Could not reach the server. Check your connection and try again.'
+      : err.message || 'Research failed. Please try again.';
+    error(message);
   } finally {
-    const previousSlot = editingCandidate;
     setBusy(false);
-    render();
-    if (succeeded && previousSlot !== null) {
-      const card = list.children[previousSlot];
-      const title = card?.querySelector('.result-title');
-      if (title) { title.tabIndex = -1; title.focus({preventScroll: true}); }
-    } else if (succeeded) $('results-title').focus();
-    else if (previousSlot !== null) {
-      const card = list.children[previousSlot];
-      card?.querySelector('button')?.focus({preventScroll: true});
-      runStatus.textContent = $('form-error').textContent;
+    updateResults();
+    if (succeeded && slot === null) {
+      $('results-title').focus({preventScroll: true});
+      if (window.matchMedia('(max-width: 720px)').matches) {
+        $('results-section').scrollIntoView({block: 'start'});
+      }
+    }
+    if (!succeeded && slot === null) $('form-error').focus();
+    if (slot !== null) {
+      const card = list.children[slot];
+      if (succeeded && !card.hidden) {
+        const title = card.querySelector('.result-title');
+        title.tabIndex = -1;
+        title.focus();
+      } else if (succeeded) {
+        $('show-review').focus();
+      } else {
+        card.querySelector('button')?.focus();
+        runStatus.textContent = $('form-error').textContent;
+      }
     }
   }
 }
@@ -453,7 +481,8 @@ function exportResearch(format) {
 form.addEventListener('submit', (event) => { event.preventDefault(); research(values()); });
 input.addEventListener('input', () => { error(''); updateCount(); });
 $('sample-button').addEventListener('click', loadSample);
-$('empty-sample').addEventListener('click', loadSample);
+$('show-all').addEventListener('click', () => { reviewOnly = false; updateResults(); });
+$('show-review').addEventListener('click', () => { reviewOnly = true; updateResults(); });
 $('export-csv').addEventListener('click', () => exportResearch('csv'));
 $('export-json').addEventListener('click', () => exportResearch('json'));
 

@@ -9,6 +9,10 @@ class Access(models.Model):
     generation = models.UUIDField(default=uuid.uuid4)
     state = models.CharField(max_length=12, default="pending")
 
+    @classmethod
+    def active_generation(cls, user):
+        return cls.objects.filter(user=user, state="active").values_list("generation", flat=True).first()
+
 
 class Invite(models.Model):
     digest = models.CharField(max_length=64, unique=True)

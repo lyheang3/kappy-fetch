@@ -1,12 +1,14 @@
-/* Optional end-to-end check. Start server.py in demo mode first. */
+/* Shared research workflow, also used by the isolated cross-browser pilot check. */
 const assert = require("node:assert/strict");
 const fs = require("node:fs/promises");
-const { chromium } = require(process.env.KAPPY_PLAYWRIGHT_MODULE || "playwright");
+const engine = process.env.KAPPY_TEST_BROWSER || 'chromium';
+assert.ok(['chromium', 'webkit', 'firefox'].includes(engine), 'Unsupported test browser');
+const browserType = require(process.env.KAPPY_PLAYWRIGHT_MODULE || "playwright")[engine];
 const base = process.env.KAPPY_TEST_URL || "http://127.0.0.1:8765";
 (async () => {
-  const browser = await chromium.launch({
+  const browser = await browserType.launch({
     headless: true,
-    executablePath: process.env.KAPPY_CHROMIUM || chromium.executablePath(),
+    executablePath: engine === 'chromium' && process.env.KAPPY_CHROMIUM || browserType.executablePath(),
   });
   try {
     const page = await browser.newPage({ viewport: { width: 1440, height: 1000 }, acceptDownloads: true });
@@ -45,7 +47,7 @@ const base = process.env.KAPPY_TEST_URL || "http://127.0.0.1:8765";
     assert.equal(await page.evaluate(() => document.documentElement.scrollWidth <= innerWidth), true);
     await page.screenshot({ path: process.env.KAPPY_MOBILE_SCREENSHOT || "/tmp/kappy-demo-mobile.png", fullPage: true });
     assert.deepEqual(scriptErrors, []);
-    console.log("Browser smoke passed: demo inputs, branch selection, full Maps URL, JSON export, unresolved inputs and mobile layout.");
+    console.log(engine + " smoke passed: demo inputs, branch selection, full Maps URL, JSON export, unresolved inputs and mobile layout.");
   } finally {
     await browser.close();
   }

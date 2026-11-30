@@ -156,9 +156,14 @@ python3 skill/kappy-venue-research/scripts/check_batch.py --self-test
 .venv/bin/python manage.py check
 .venv/bin/pip check
 npm ci --ignore-scripts
-npx playwright install --no-shell chromium
+PLAYWRIGHT_SKIP_BROWSER_GC=1 npx playwright install --no-shell chromium
 .venv/bin/python tests/run_pilot_browser.py
 ```
+
+To repeat the research workflow in other browser engines, install the matching Playwright browsers with
+`PLAYWRIGHT_SKIP_BROWSER_GC=1 npx playwright install firefox webkit`, then run
+`KAPPY_TEST_BROWSER=webkit .venv/bin/python tests/run_pilot_browser.py` and repeat with `firefox`.
+The default Chromium run additionally checks accessibility, PWA installability and recovery.
 
 The browser runner makes a temporary database and random test password, tests actual
 HTTP/browser entry points, fake Places photos, restart, online backup, offline restore
@@ -176,3 +181,9 @@ application sign-in and role checks. First configure exact approved host/origin,
 HTTPS-only cookies and trusted proxy behavior, then test logged-out denial and a
 test member from outside. Rollback removes only the new route and app configuration;
 existing tunnel routes stay intact. No hostname or route is currently approved.
+
+## Installing Merchant Scout
+
+Open the approved HTTPS pilot (or a loopback origin on the same device) in a browser that supports installation. Use the browser’s install command. In iOS Safari, use Share → Add to Home Screen. Opening the installed app uses the same sign-in and team approval as opening the site.
+
+Research, history, photos and exports need a connection. Opening a workspace page offline shows a reconnect screen. Private records and session pages stay out of the service worker cache. Export live results before leaving the research page.

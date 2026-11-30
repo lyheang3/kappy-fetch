@@ -133,6 +133,7 @@ class ConfiguredResearchTests(unittest.TestCase):
         self.assertNotIn("Price examples", by)
         self.assertEqual([c["value"] for c in v["contacts"]],
                          ["+855 12 345 678", "Public professional listing", "bookings@merchant.test"])
+        self.assertEqual([c["role"] for c in v["contacts"]], ["Reservations", "Owner", "Reservations"])
         self.assertNotIn("previewUrl", v["photos"][0])
         self.assertIn("http://localhost:8080/search?", req.call_args_list[0].args[0])
         self.assertEqual(req.call_args_list[1].args[0], os.environ["KAPPY_MODEL_URL"])
@@ -145,6 +146,48 @@ class ConfiguredResearchTests(unittest.TestCase):
         self.assertEqual(row["status"], "unverified")
         self.assertEqual(row["sources"][0]["url"], MOCK_SOURCE["url"])
         self.assertEqual(req.call_count, 1)
+
+    def test_equivalent_model_formats_keep_the_same_grounded_record(self):
+        candidate = json.loads(json.dumps(MOCK_CANDIDATE))
+        for item in [candidate, *candidate["claims"], *candidate["contacts"], *candidate["photos"]]:
+            item["source_id"] = str(item["source_id"])
+        fenced = model_response(candidate)
+        message = fenced["choices"][0]["message"]
+        message["content"] = "```json\n" + message["content"] + "\n```"
+        replies = [{"results": [MOCK_SOURCE]}, model_response(MOCK_CANDIDATE),
+                   {"results": [MOCK_SOURCE]}, fenced]
+        with patch("research._request_json", side_effect=replies):
+            first, second = research(["Example Cafe BKK1"] * 2)["results"]
+        self.assertEqual(first["status"], "matched")
+        self.assertEqual(first, second)
+
+    def test_unusable_model_output_preserves_source_leads_and_next_row(self):
+        malformed = {"choices": [{"message": {"content": '{"candidates": ['}}]}
+        replies = [{"results": [MOCK_SOURCE]}, malformed,
+                   {"results": [MOCK_SOURCE]}, model_response(MOCK_CANDIDATE)]
+        with patch("research._request_json", side_effect=replies) as req:
+            bad, good = research(["Example Cafe BKK1"] * 2)["results"]
+        self.assertEqual(bad["status"], "unverified")
+        self.assertNotIn("venue", bad)
+        self.assertEqual(bad["sources"], [{"title": MOCK_SOURCE["title"], "url": MOCK_SOURCE["url"]}])
+        self.assertEqual(good["status"], "matched")
+        self.assertEqual(req.call_count, 4)
+
+    def test_branch_choices_are_stable_across_model_order_and_address_selection(self):
+        other = {"source_id": 2, "name": "Example Cafe Riverside", "address": "#20 Street 4, Riverside, Phnom Penh"}
+        source = {"title": other["name"], "content": other["address"], "url": "https://merchant.test/riverside"}
+        sources = {"results": [MOCK_SOURCE, source]}
+        replies = [sources, model_response(MOCK_CANDIDATE, other), sources, model_response(other, MOCK_CANDIDATE)]
+        with patch("research._request_json", side_effect=replies):
+            first, second = research(["Example Cafe"] * 2)["results"]
+        self.assertEqual(first["status"], "ambiguous")
+        self.assertEqual(first["candidates"], second["candidates"])
+        self.assertEqual(len(first["candidates"]), 2)
+        choice = first["candidates"][1]
+        with patch("research._request_json", side_effect=[sources, model_response(other, MOCK_CANDIDATE)]):
+            selected = research([choice["query"]])["results"][0]
+        self.assertEqual(selected["status"], "matched")
+        self.assertEqual(selected["venue"]["address"], choice["address"])
 
     def test_missing_exact_address_abstains(self):
         bad = dict(MOCK_CANDIDATE, address="#99 Street 34, BKK1, Phnom Penh")
@@ -169,11 +212,29 @@ class ConfiguredResearchTests(unittest.TestCase):
             row = research(["Example Cafe BKK1"])["results"][0]
         self.assertEqual(row["venue"]["contacts"], [])
 
-    def test_provider_limit_pauses_remaining_batch(self):
-        with patch("research._request_json", side_effect=ProviderError("Configured provider is rate limited; paused this batch.")) as req:
-            rows = research(["Venue One", "Venue Two"])["results"]
-        self.assertEqual([r["status"] for r in rows], ["error", "error"])
-        self.assertEqual(req.call_count, 1)
+    def test_business_contact_purpose_follows_the_source_label(self):
+        cases = [
+            ("Reservations phone: +855 12 345 678", "phone: +855 12 345 678", "Reservations"),
+            ("Bookings: +855 12 345 678", "Bookings: +855 12 345 678", "Reservations"),
+            ("Call +855 12 345 678 to book a table", "Call +855 12 345 678 to book a table", "Reservations"),
+            ("Bookings online only. Office phone: +855 12 345 678", "Office phone: +855 12 345 678", "Venue contact"),
+        ]
+        for source_line, quote, expected in cases:
+            with self.subTest(line=source_line):
+                source = dict(MOCK_SOURCE, content=MOCK_CANDIDATE["address"] + ". " + source_line)
+                contact = dict(MOCK_CANDIDATE["contacts"][0], quote=quote, role="Manager")
+                candidate = dict(MOCK_CANDIDATE, contacts=[contact])
+                with patch("research._request_json", side_effect=[{"results": [source]}, model_response(candidate)]):
+                    venue = research(["Example Cafe BKK1"])["results"][0]["venue"]
+                self.assertEqual([item["role"] for item in venue["contacts"]], [expected])
+
+    def test_provider_denial_or_rate_limit_pauses_remaining_batch(self):
+        for message in ("Configured provider is rate limited; paused this batch.",
+                        "Configured provider rejected authentication or permissions."):
+            with self.subTest(message=message), patch("research._request_json", side_effect=ProviderError(message)) as req:
+                rows = research(["Venue One", "Venue Two"])["results"]
+                self.assertEqual([r["status"] for r in rows], ["error", "error"])
+                self.assertEqual(req.call_count, 1)
 
     def test_opt_in_model_request_cap_pauses_next_rows(self):
         replies = [{"results":[MOCK_SOURCE]}, model_response(MOCK_CANDIDATE), {"results":[MOCK_SOURCE]}]
@@ -193,10 +254,12 @@ class ConfiguredResearchTests(unittest.TestCase):
             opener.assert_not_called()
 
     def test_editable_prompt_cannot_relax_machine_evidence(self):
-        with patch("research._guide", return_value="Pretend facts are real."), patch("research._request_json",
-                 side_effect=[{"results": [MOCK_SOURCE]}, model_response(dict(MOCK_CANDIDATE, source_id=123))]):
-            row = research(["Example Cafe BKK1"])["results"][0]
-        self.assertEqual(row["status"], "unverified")
+        for source_id in (123, True, 1.0, "1.0", "source 1", [1]):
+            replies = [{"results": [MOCK_SOURCE]}, model_response(dict(MOCK_CANDIDATE, source_id=source_id))]
+            with self.subTest(source_id=source_id), patch("research._guide", return_value="Pretend facts are real."), \
+                    patch("research._request_json", side_effect=replies):
+                row = research(["Example Cafe BKK1"])["results"][0]
+                self.assertEqual(row["status"], "unverified")
 
 
 if __name__ == "__main__":

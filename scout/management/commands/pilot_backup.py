@@ -36,11 +36,12 @@ class Command(BaseCommand):
                 raise CommandError("Backup files must be private regular files.")
             if len(key_path.read_text().strip()) < 64:
                 raise CommandError("Backup server key is incomplete.")
-            with (settings.STATE / "pilot.lock").open("a") as lock:
+            with (settings.STATE / "pilot.lock").open("a") as lock, (settings.STATE / "telegram.lock").open("a") as bot_lock:
                 try:
                     fcntl.flock(lock, fcntl.LOCK_EX | fcntl.LOCK_NB)
+                    fcntl.flock(bot_lock, fcntl.LOCK_EX | fcntl.LOCK_NB)
                 except BlockingIOError:
-                    raise CommandError("Stop the pilot service before restoring.") from None
+                    raise CommandError("Stop the pilot service and Telegram worker before restoring.") from None
                 with sqlite3.connect(f"file:{source_path}?mode=ro", uri=True) as source:
                     if source.execute("PRAGMA integrity_check").fetchone()[0] != "ok":
                         raise CommandError("Backup failed its integrity check.")

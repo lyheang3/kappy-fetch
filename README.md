@@ -7,6 +7,8 @@ still requires app sign-in. Provider and tunnel validation remain separate gates
 
 A private, self-hosted prototype for KAPPY teammates to research prospective cafés and restaurants. It is separate from the merchant PWA. No outreach, app publishing or Google Sheet writes are wired in.
 
+For private Telegram research, see the [bot architecture, offline preview and staging guide](TELEGRAM.md).
+
 ## Try it in demo mode
 
 Requirements: Python 3.10+ and a browser. Install the pinned packages and bootstrap

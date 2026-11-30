@@ -1,0 +1,11 @@
+{% if request.user.is_authenticated %}
+<nav class="workspace-nav" aria-label="Workspace">
+  <a href="/"{% if page == 'research' %} aria-current="page"{% endif %}>Research</a>
+  <a href="/history"{% if page == 'history' %} aria-current="page"{% endif %}>History</a>
+  {% if request.user.is_staff %}<a href="/admin"{% if page == 'admin' %} aria-current="page"{% endif %}>Team access</a>{% endif %}
+</nav>
+<form class="session-actions" method="post" action="/logout">
+  {% csrf_token %}<span class="session-user">{{ request.user.username }}</span>
+  <button class="sign-out" type="submit">Sign out</button>
+</form>
+{% endif %}

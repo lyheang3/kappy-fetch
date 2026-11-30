@@ -1,86 +1,79 @@
-<!DOCTYPE html>
+<!doctype html>
 <html lang="en">
 <head>
   <meta charset="utf-8">
   <meta name="viewport" content="width=device-width,initial-scale=1">
-  <meta name="description" content="Private KAPPY venue research and merchant prospecting workspace">
-  <title>Merchant Scout · KAPPY</title>
+  <meta name="theme-color" content="#F95A1B">
+  <meta name="description" content="KAPPY's private workspace for researching restaurant and café branches in Cambodia.">
+  <title>Venue research · Merchant Scout</title>
   <link rel="icon" type="image/svg+xml" href="/favicon.svg">
+  <link rel="manifest" href="/manifest.webmanifest">
+  <link rel="apple-touch-icon" href="/icon-192.png">
   <link rel="stylesheet" href="/styles.css">
   <script defer src="/app.js"></script>
+  <script defer src="/pwa.js"></script>
 </head>
 <body>
   <a class="skip" href="#workspace">Skip to research</a>
   <header class="topbar">
     <div class="frame topbar-inner">
-      <a class="brand" href="/" aria-label="KAPPY Merchant Scout home">
-        <span class="brand-mark" aria-hidden="true"><svg viewBox="0 0 32 32"><path d="M10 23V9m1 8 10-8m-7 6 8 8"/></svg></span>
-        <span>KAPPY<span class="brand-dot">.</span></span>
+      <a class="brand" href="/">
+        <img class="brand-mark" src="/favicon.svg" width="32" height="32" alt="">
+        <span class="brand-name">KAPPY</span> <span class="brand-product">Merchant Scout</span>
       </a>
-      <div class="topbar-right"><span class="topbar-label">Internal tools</span><span class="mode-pill" id="mode-pill"><i></i><span id="mode-text">Checking mode</span></span></div>
+      <!-- account navigation -->
     </div>
   </header>
-  <main class="frame" id="workspace">
-    <section class="hero" aria-labelledby="page-title">
-      <div class="hero-copy">
-        <p class="eyebrow"><span></span> Merchant development</p>
-        <h1 id="page-title">Merchant Scout<span>.</span></h1>
-        <p>Turn a venue name or Maps link into a branch-level brief your team can check before reaching out.</p>
-      </div>
-      <div class="hero-art" aria-hidden="true">
-        <svg viewBox="0 0 330 172" fill="none" xmlns="http://www.w3.org/2000/svg">
-          <defs><pattern id="dotmap" x="4" y="4" width="9" height="9" patternUnits="userSpaceOnUse"><circle cx="2" cy="2" r="1" fill="#96BAAB" opacity=".55"/></pattern></defs>
-          <path d="M0 0h330v172H0z" fill="url(#dotmap)"/>
-          <path d="M-4 127 88 112l44 26 75-55 111 17 16-5M-4 63l76 19 58-17 42-58M61-6l17 83-8 43 13 59m32-178 35 38 107 13 73-21M141 176l35-43 114 10 41 13M204 0l14 32-9 50 27 35-5 56M281 0l-14 46 20 47 10 58-4 30" stroke="#7DA898" stroke-opacity=".38" stroke-width="1.6"/>
-          <path d="m49 119 54-36 67 8 53-41 66 20" stroke="#C5E7A4" stroke-width="2.5" stroke-linecap="round" stroke-dasharray="4 7"/>
-          <circle cx="49" cy="119" r="9" fill="#2D604F" stroke="#C5E7A4" stroke-width="2"/><circle cx="49" cy="119" r="2.6" fill="#C5E7A4"/>
-          <circle cx="289" cy="70" r="9" fill="#2D604F" stroke="#C5E7A4" stroke-width="2"/><circle cx="289" cy="70" r="2.6" fill="#C5E7A4"/>
-          <path d="M196 76c0 17-26 37-26 37s-26-20-26-37a26 26 0 1 1 52 0Z" fill="#C5E7A4" stroke="#244C40" stroke-width="3"/>
-          <circle cx="170" cy="76" r="8" fill="#244C40"/>
-          <circle cx="223" cy="50" r="6" fill="#C5E7A4"/>
-        </svg>
-        <span>BRANCH-LEVEL RESEARCH</span>
+  <main class="frame" id="workspace" tabindex="-1">
+    <section class="research-banner" aria-labelledby="page-title">
+      <div class="banner-copy">
+        <p class="region-label"><svg viewBox="0 0 24 24" aria-hidden="true"><path d="M19 10c0 5-7 11-7 11S5 15 5 10a7 7 0 1 1 14 0Z"/><circle cx="12" cy="10" r="2.3"/></svg>Cambodia</p>
+        <h1 id="page-title">Venue research</h1>
+        <p>Research restaurants and cafés, resolve branch matches, and review the sources behind each brief.</p>
       </div>
     </section>
-
     <div class="workspace">
       <section class="card intake" aria-labelledby="intake-title">
-        <div class="section-kicker"><span aria-hidden="true">01</span> Input</div>
-        <h2 id="intake-title">Find venues</h2>
-        <p class="section-description">Paste a venue name, Google Maps link, or a list with one entry per line.</p>
+        <div class="panel-header">
+          <div class="panel-title"><svg class="panel-icon" viewBox="0 0 24 24" aria-hidden="true"><circle cx="10" cy="10" r="6.5"/><path d="m15 15 5.5 5.5"/></svg><h2 id="intake-title">Find venues</h2></div>
+          <span class="mode-pill" id="mode-pill"><i></i><span id="mode-text">Checking mode</span></span>
+        </div>
         <form id="research-form">
-          <label for="inputs">Names or Maps links</label>
-          <textarea id="inputs" rows="5" required spellcheck="false" maxlength="12000" aria-describedby="input-meta" placeholder="WILD Phnom Penh&#10;WAT Chocolate&#10;https://www.google.com/maps/search/?api=1&amp;query=…"></textarea>
-          <div class="inline-meta" id="input-meta"><span id="input-count">0 venues</span><button class="plain-button" type="button" id="sample-button">Use sample list</button></div>
-          <label for="locality">Locality <span class="optional">optional</span></label>
-          <div class="input-icon"><svg aria-hidden="true" viewBox="0 0 24 24"><path d="M20 10c0 5-8 10-8 10s-8-5-8-10a8 8 0 1 1 16 0Z"/><circle cx="12" cy="10" r="2.5"/></svg><input id="locality" value="Phnom Penh" maxlength="120" placeholder="Phnom Penh"></div>
+          <div class="label-row"><label for="inputs">Venue names or Maps links</label><button class="plain-button" type="button" id="sample-button">Use sample list</button></div>
+          <p class="input-hint" id="input-hint">One per line, in English or Khmer.</p>
+          <textarea id="inputs" rows="4" required spellcheck="false" maxlength="12000" aria-describedby="input-hint input-count form-error" placeholder="WILD Phnom Penh&#10;WAT Chocolate"></textarea>
+          <p class="field-count" id="input-count">0 venues</p>
+          <label for="locality">City or neighborhood <span class="optional">Optional</span></label>
+          <div class="input-icon"><svg aria-hidden="true" viewBox="0 0 24 24"><path d="M19 10c0 5-7 11-7 11S5 15 5 10a7 7 0 1 1 14 0Z"/><circle cx="12" cy="10" r="2.3"/></svg><input id="locality" value="Phnom Penh" maxlength="120" placeholder="Phnom Penh"></div>
+          <p id="form-error" class="form-error" role="alert" tabindex="-1" hidden></p>
           <button class="primary" id="submit-button" type="submit"><span id="submit-label">Research venues</span><span id="submit-icon" aria-hidden="true">→</span></button>
-          <p id="form-error" class="form-error" role="alert" hidden></p>
         </form>
-        <p class="privacy-note"><svg aria-hidden="true" viewBox="0 0 24 24"><rect x="5" y="10" width="14" height="10" rx="2"/><path d="M8 10V7a4 4 0 0 1 8 0v3"/></svg>No outreach or spreadsheet writes.</p>
       </section>
-
-      <section class="results" aria-labelledby="results-title" id="results-section">
-        <div class="results-header">
-          <div>
-            <div class="section-kicker"><span aria-hidden="true">02</span> Review</div>
-            <h2 id="results-title" tabindex="-1">Research results</h2>
-          </div>
-          <div class="export-actions" id="exports" hidden>
-            <button class="outline-button" type="button" id="export-csv">CSV</button><button class="outline-button" type="button" id="export-json">JSON</button>
+      <section class="card results" aria-labelledby="results-title" id="results-section">
+        <div class="panel-header">
+          <div class="panel-title"><svg class="panel-icon" viewBox="0 0 24 24" aria-hidden="true"><path d="M3 7a2 2 0 0 1 2-2h5l2 2h7a2 2 0 0 1 2 2v8a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2Z"/><path d="M3 10h18"/></svg><h2 id="results-title" tabindex="-1">Research results</h2></div>
+          <div class="export-actions" id="exports" role="group" aria-label="Export matched venues" hidden>
+            <button class="outline-button" type="button" id="export-csv" aria-label="Export matched venues as CSV">CSV</button><button class="outline-button" type="button" id="export-json" aria-label="Export matched venues as JSON">JSON</button>
           </div>
         </div>
         <p class="live-status" id="run-status" role="status" aria-live="polite"></p>
-        <div class="empty-state card" id="empty-state">
-          <div class="empty-symbol" aria-hidden="true"><svg viewBox="0 0 48 48"><path d="M19 30 8 41m7-4-4-4M39 19a13 13 0 1 1-26 0 13 13 0 0 1 26 0Z"/><path d="M26 13v12m-6-6h12" class="symbol-accent"/></svg></div>
-          <h3>Ready to research</h3>
-          <p>Start with one or more venues. Results will flag branch choices, missing details, and sources side by side.</p>
-          <button class="plain-button" type="button" id="empty-sample">Load a sample <span aria-hidden="true">↗</span></button>
+        <div class="result-filters" id="result-filters" role="group" aria-label="Filter research results" hidden>
+          <button type="button" class="filter-button" id="show-all" aria-pressed="true">All results</button>
+          <button type="button" class="filter-button" id="show-review" aria-pressed="false">Unresolved branches</button>
+        </div>
+        <div class="empty-state" id="empty-state">
+          <svg class="brief-art" viewBox="0 0 140 105" aria-hidden="true">
+            <ellipse cx="70" cy="91" rx="46" ry="5" class="art-shadow"/>
+            <g transform="rotate(-11 68 55)"><rect x="40" y="19" width="53" height="67" rx="5" class="art-back"/></g>
+            <g transform="rotate(6 75 55)"><rect x="50" y="14" width="53" height="71" rx="5" class="art-page"/><path d="M60 52h27m-27 7h20m-20 7h22" class="art-rule"/><path d="M60 26h15v14H60z" class="art-block"/><path d="m62 38 3-4 3 2 4-6" class="art-rule"/></g>
+            <path d="M99 62c0 9-12 19-12 19S75 71 75 62a12 12 0 1 1 24 0Z" class="art-pin"/><circle cx="87" cy="62" r="4" class="art-eye"/>
+          </svg>
+          <h3>No results yet</h3>
+          <p>Your branch matches, contact details, and evidence links will appear here.</p>
         </div>
         <div id="results-list" class="results-list" aria-busy="false"></div>
       </section>
     </div>
   </main>
-  <footer class="page-footer frame"><span>KAPPY <span class="brand-dot">·</span> Merchant Scout</span><span>Research, not a production listing.</span></footer>
 </body>
 </html>

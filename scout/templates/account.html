@@ -1,31 +1,112 @@
 <!doctype html>
 <html lang="en">
-<head><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1">
-<title>KAPPY · Account</title><link rel="stylesheet" href="/styles.css"><script defer src="/account.js"></script></head>
-<body><main class="frame account-page">
-<p class="eyebrow">KAPPY · Merchant Scout · Local pilot</p>
-{% if request.user.is_authenticated %}<nav class="account-nav"><a href="/">Research</a><a href="/history">History</a>{% if request.user.is_staff %}<a href="/admin">Admin</a>{% endif %}<form method="post" action="/logout">{% csrf_token %}<button class="outline-button">Sign out</button></form></nav>{% endif %}
-<p id="account-status" role="status">{{ error }}</p>
-{% if page == 'login' %}
-<section class="card account-card"><h1>Sign in</h1><p>Access is by invitation and admin approval.</p>
-<form method="post">{% csrf_token %}<label for="username">Email</label><input id="username" name="username" type="email" autocomplete="username" required maxlength="150">
-<label for="password">Password</label><input id="password" name="password" type="password" autocomplete="current-password" required maxlength="256"><button class="primary">Sign in</button></form>
-<p>First setup: run the local <code>bootstrap_admin</code> command documented in PILOT.md.</p></section>
-{% elif page == 'join' %}
-<section class="card account-card"><h1>Choose your password</h1><p>Your invite lasts 24 hours and works once. Admin approval is required after you choose a password.</p>{{ errors }}
-<form method="post">{% csrf_token %}<label for="token">Invite token</label><input id="token" name="token" autocomplete="off" required maxlength="100">
-<label for="new_password1">New password (12 characters minimum)</label><input id="new_password1" name="new_password1" type="password" autocomplete="new-password" required maxlength="256">
-<label for="new_password2">Repeat password</label><input id="new_password2" name="new_password2" type="password" autocomplete="new-password" required maxlength="256"><button class="primary">Set password</button></form></section>
-{% elif page == 'done' %}<h1>Password saved</h1><p>Ask your admin to approve access, then <a href="/login">sign in</a>.</p>
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width,initial-scale=1">
+  <meta name="theme-color" content="#F95A1B">
+  <title>{% if page == 'login' %}Sign in{% elif page == 'join' %}Set password{% elif page == 'done' %}Password saved{% elif page == 'admin' %}Team access{% else %}Your history{% endif %} · Merchant Scout</title>
+  <link rel="icon" href="/favicon.svg" type="image/svg+xml">
+  <link rel="manifest" href="/manifest.webmanifest">
+  <link rel="apple-touch-icon" href="/icon-192.png">
+  <link rel="stylesheet" href="/styles.css">
+  <link rel="stylesheet" href="/account.css">
+  <script defer src="/account.js"></script>
+  <script defer src="/pwa.js"></script>
+</head>
+<body class="account-surface">
+<a class="skip" href="#account-main">Skip to content</a>
+<header class="topbar"><div class="frame topbar-inner">
+  <a class="brand" href="/"><img class="brand-mark" src="/favicon.svg" width="32" height="32" alt=""><span class="brand-name">KAPPY</span> <span class="brand-product">Merchant Scout</span></a>
+  {% include 'navigation.html' %}
+</div></header>
+<main id="account-main" class="frame account-layout" tabindex="-1">
+{% if page == 'login' or page == 'join' or page == 'done' %}
+  <div class="access-layout">
+    <aside class="access-cover" aria-label="About Merchant Scout">
+      <div class="cover-heading">
+        <div class="cover-location"><svg aria-hidden="true" viewBox="0 0 24 24"><path d="M19 10c0 5-7 11-7 11S5 15 5 10a7 7 0 1 1 14 0Z"/><circle cx="12" cy="10" r="2.5"/></svg>Cambodia</div>
+        <p class="cover-title">Venue research</p>
+        <p class="cover-copy">A shared workspace for researching restaurants and cafés, one branch at a time.</p>
+      </div>
+      <img class="cover-scene" src="/street-scene.webp" width="1440" height="480" alt="">
+    </aside>
+    <section class="access-panel" data-access-panel>
+    {% if page == 'login' %}
+      <h1>Sign in</h1>
+      <p class="access-lede">Use your approved team account to open the workspace.</p>
+      {% if error %}<p class="form-error" id="account-status" role="alert">{{ error }}</p>{% endif %}
+      <form method="post" class="access-form">{% csrf_token %}
+        <div><label for="username">Email address</label><input id="username" name="username" type="email" autocomplete="username" autocapitalize="none" value="{{ request.POST.username }}" maxlength="150" required></div>
+        <div><label for="password">Password</label><input id="password" name="password" type="password" autocomplete="current-password" maxlength="256" required{% if error %} aria-describedby="account-status"{% endif %}></div>
+        <button class="primary" type="submit">Sign in <span aria-hidden="true">→</span></button>
+      </form>
+      <p class="access-help">New to the team? Open the invitation link from your admin to set your password.</p>
+    {% elif page == 'join' %}
+      <h1>Choose your password</h1>
+      <p class="access-lede">Your invitation works once within 24 hours. Your admin can approve access after you set a password.</p>
+      <form method="post" class="access-form" id="join-form">{% csrf_token %}
+        <div id="join-errors" class="form-error" role="alert" tabindex="-1"{% if not error and not errors %} hidden{% endif %}>{% if error %}{{ error }}{% elif errors %}Check the highlighted password fields.{% endif %}</div>
+        <div><label for="token">Invite token</label><input id="token" name="token" type="password" autocomplete="off" required maxlength="100"{% if error %} aria-describedby="join-errors"{% endif %}></div>
+        <div><label for="new_password1">New password</label><input id="new_password1" name="new_password1" type="password" autocomplete="new-password" required minlength="12" maxlength="256" aria-describedby="password-hint{% if errors.new_password1 %} password-one-error{% endif %}"{% if errors.new_password1 %} aria-invalid="true"{% endif %}>
+          <p class="field-hint" id="password-hint">Use at least 12 characters.</p>
+          {% if errors.new_password1 %}<div class="field-error" id="password-one-error">{{ errors.new_password1 }}</div>{% endif %}</div>
+        <div><label for="new_password2">Repeat password</label><input id="new_password2" name="new_password2" type="password" autocomplete="new-password" required minlength="12" maxlength="256"{% if errors.new_password2 %} aria-describedby="password-two-error" aria-invalid="true"{% endif %}>
+          {% if errors.new_password2 %}<div class="field-error" id="password-two-error">{{ errors.new_password2 }}</div>{% endif %}</div>
+        <button class="primary" type="submit">Set password <span aria-hidden="true">→</span></button>
+      </form>
+      <a class="access-back" href="/login">Back to sign in</a>
+    {% else %}
+      <h1 tabindex="-1">Password saved</h1>
+      <p class="access-lede">Ask your team admin to approve your account. Once approved, you can sign in and start researching.</p>
+      <a class="primary" href="/login">Go to sign in <span aria-hidden="true">→</span></a>
+    {% endif %}
+    </section>
+  </div>
 {% elif page == 'admin' %}
-<h1>Team access</h1><section class="card account-card"><h2>Invite a member</h2><p>Creates a pending member. Share the link privately; nothing is sent automatically.</p>
-<form id="invite-form">{% csrf_token %}<label for="email">Member email</label><input id="email" type="email" maxlength="150" required><button class="primary">Create 24-hour invite</button></form>
-<p id="invite-result" role="status"></p></section>
-<div class="account-members">{% for member in members %}<section class="card account-card"><h2>{{ member.username }}</h2>
-<p>{% if member.is_staff %}Admin{% else %}Member{% endif %} · {{ member.access.state|title }}{% if not member.has_usable_password %} · Waiting for password{% endif %}</p>
-<div class="account-actions">{% if not member.is_active %}<button class="outline-button" data-action="approve" data-user="{{ member.pk }}">Approve</button>{% else %}<button class="outline-button" data-action="disable" data-user="{{ member.pk }}">Disable</button>{% endif %}<button class="outline-button" data-action="revoke" data-user="{{ member.pk }}">Revoke sessions</button></div></section>{% endfor %}</div>
-<h2>Recent audit events</h2><ul>{% for event in audit %}<li>{{ event.created }} · {{ event.actor.username|default:'Local / guest' }} · {{ event.action }}{% if event.target %} · {% if event.action == 'research' %}run{% else %}account{% endif %} {{ event.target }}{% endif %}</li>{% endfor %}</ul>
-{% elif page == 'history' %}<h1>Your history</h1><p>Demo results can be downloaded. Live runs retain only the time, mode and input count; export live results from the research page before leaving it.</p>
-<ul>{% for batch in batches %}<li>{{ batch.created }} · {{ batch.mode }} · {{ batch.count }} inputs {% if batch.result %}<a href="/api/history/{{ batch.pk }}">Download JSON</a>{% endif %}</li>{% empty %}<li>No research yet.</li>{% endfor %}</ul>
+  <div class="account-heading"><h1>Team access</h1><p>Invite colleagues, approve accounts, and manage active sessions.</p></div>
+  <div class="team-grid">
+    <section class="card invitation-card">
+      <h2>Invite a member</h2>
+      <p>Create a private link for a teammate to choose their password. The link expires in 24 hours.</p>
+      <form id="invite-form" class="access-form">{% csrf_token %}
+        <div><label for="email">Member email</label><input id="email" type="email" autocomplete="off" autocapitalize="none" maxlength="150" required></div>
+        <button class="primary" type="submit">Create 24-hour invite</button>
+      </form>
+      <p class="invitation-result" id="invite-result" role="status"></p>
+      <a id="refresh-members" class="access-back" href="/admin" hidden>Refresh member list after copying the link</a>
+      <p class="form-error" id="invite-error" role="alert" hidden></p>
+    </section>
+    <section class="card member-panel">
+      <div class="panel-heading"><h2>Members</h2><span class="row-total">{{ members|length }}</span></div>
+      <ul class="member-list">{% for member in members %}
+        <li class="account-card member-row">
+          <div class="member-summary"><h3>{{ member.username }}</h3>
+            <p class="member-meta"><span class="access-state" data-state="{{ member.access.state }}">{{ member.access.state|default:'Unapproved'|title }}</span>
+            {% if member.is_staff %}Admin{% else %}Member{% endif %}{% if not member.has_usable_password %} · Waiting for password{% endif %}</p>
+          </div>
+          <div class="account-actions">
+          {% if not member.is_active or member.access.state != 'active' %}<button class="outline-button" data-action="approve" data-user="{{ member.pk }}"{% if not member.has_usable_password %} disabled{% endif %}>Approve</button>{% else %}<button class="outline-button" data-action="disable" data-user="{{ member.pk }}">Disable</button>{% endif %}
+          <button class="outline-button" data-action="revoke" data-user="{{ member.pk }}">Revoke sessions</button></div>
+          <p class="form-error" role="alert" hidden></p>
+        </li>
+      {% endfor %}</ul>
+    </section>
+  </div>
+  <section class="card audit-panel"><div class="panel-heading"><h2>Recent audit events</h2></div>
+    <ul class="activity-list">{% for event in audit %}
+      <li><div><strong>{{ event.action|title }}</strong><span>{{ event.actor.username|default:'Local / guest' }}{% if event.target %} · {% if event.action == 'research' %}Run{% else %}Account{% endif %} #{{ event.target }}{% endif %}</span></div><time datetime="{{ event.created|date:'c' }}">{{ event.created|date:'d M Y, H:i' }}</time></li>
+      {% empty %}<li>No account activity yet.</li>{% endfor %}</ul>
+  </section>
+{% elif page == 'history' %}
+  <div class="account-heading"><h1>Your history</h1><p>Your latest 50 research runs. Download saved demo results here. Export live results from the research page before leaving it.</p></div>
+  <section class="card history-panel"><div class="panel-heading"><h2>Research runs</h2><span class="row-total">{{ batches|length }}</span></div>
+    {% if batches %}<ul class="history-list">{% for batch in batches %}
+      <li><div class="run-data"><strong>{{ batch.count }} venue{{ batch.count|pluralize }}</strong><span class="run-mode">{{ batch.mode|title }}</span><time datetime="{{ batch.created|date:'c' }}">{{ batch.created|date:'d M Y, H:i' }}</time></div>
+        {% if batch.result %}<a class="outline-button" href="/api/history/{{ batch.pk }}">Download JSON</a>{% else %}<span class="run-note">Run details only</span>{% endif %}
+      </li>
+    {% endfor %}</ul>{% else %}<div class="history-empty">
+      <h3>No research yet</h3><p>Your first run will appear here after you research a venue.</p><a class="outline-button" href="/">Open research</a>
+    </div>{% endif %}
+  </section>
 {% endif %}
 </main></body></html>

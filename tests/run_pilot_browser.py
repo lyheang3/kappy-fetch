@@ -51,7 +51,14 @@ def run():
                 raise AssertionError("Pilot startup timed out")
             try:
                 process = start()
+                if os.getenv("KAPPY_TEST_BROWSER"):
+                    browser_env = {**env, "KAPPY_TEST_BROWSER": os.environ["KAPPY_TEST_BROWSER"]}
+                    if os.getenv("KAPPY_PLAYWRIGHT_MODULE"):
+                        browser_env["KAPPY_PLAYWRIGHT_MODULE"] = os.environ["KAPPY_PLAYWRIGHT_MODULE"]
+                    subprocess.run(["node", "tests/test_browser.cjs"], cwd=ROOT, env=browser_env, check=True)
+                    return
                 subprocess.run(["node", "tests/test_pilot_browser.cjs"], cwd=ROOT, env=env, check=True)
+                subprocess.run(["node", "tests/test_pwa_browser.cjs"], cwd=ROOT, env=env, check=True)
                 process.terminate()
                 process.wait(timeout=10)
                 process = start("tests/run_google_photo_demo.py")

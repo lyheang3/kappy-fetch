@@ -185,6 +185,32 @@ class PilotTests(TestCase):
         self.assertEqual(self.post("/logout", {}, member_client).status_code, 302)
         self.assertEqual(member_client.get("/api/config").status_code, 401)
 
+    def test_only_explicitly_approved_scout_accounts_count_as_active(self):
+        admin_client = Client(enforce_csrf_checks=True)
+        self.sign_in(self.admin, admin_client)
+        self.member.is_staff = True
+        self.member.save(update_fields=["is_staff"])
+        Access.objects.filter(user=self.member).delete()
+        self.assertContains(admin_client.get("/admin"), f'data-action="approve" data-user="{self.member.pk}"')
+        token = self.csrf()
+        credentials = {"username": self.member.username, "password": "private-test-password",
+                       "csrfmiddlewaretoken": token}
+        self.assertEqual(self.client.post("/login", credentials).status_code, 200)
+        self.assertFalse(Access.objects.filter(user=self.member).exists())
+        self.assertEqual(self.client.get("/api/config").status_code, 401)
+        self.assertEqual(self.post("/api/admin", {"action": "disable", "user": self.admin.pk},
+                                   admin_client).status_code, 409)
+        self.assertEqual(self.post("/api/admin", {"action": "approve", "user": self.member.pk},
+                                   admin_client).status_code, 200)
+        self.sign_in()
+        for state in ("pending", "deactivated"):
+            with self.subTest(state=state):
+                Access.objects.filter(user=self.member).update(state=state)
+                self.assertEqual(self.client.get("/api/config").status_code, 401)
+                credentials["csrfmiddlewaretoken"] = self.csrf()
+                self.assertEqual(self.client.post("/login", credentials).status_code, 200)
+                self.assertEqual(self.client.get("/api/config").status_code, 401)
+
     def test_login_and_provider_rate_limits(self):
         token = self.csrf()
         for attempt in range(6):

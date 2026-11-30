@@ -1,4 +1,5 @@
-from django.urls import path, re_path
+from django.urls import path
+from server import PUBLIC_ASSETS
 from . import views
 
 urlpatterns = [
@@ -7,5 +8,7 @@ urlpatterns = [
     path("api/admin", views.accounts), path("api/config", views.config),
     path("api/research", views.research_api), path("api/google-photos", views.photos),
     path("api/history/<int:batch_id>", views.download),
-    re_path(r"^(?P<asset>app.js|account.js|styles.css|favicon.svg)?$", views.workspace),
+    path("", views.workspace),
+    path("app.js", views.workspace, {"asset": "app.js"}),
+    *[path(asset, views.workspace, {"asset": asset}) for asset in PUBLIC_ASSETS],
 ]

@@ -11,9 +11,8 @@ from django.contrib.auth.models import User
 from django.core.exceptions import ValidationError
 from django.core.validators import validate_email
 from django.db import transaction
-from django.db.models import F
 from django.http import FileResponse, HttpResponse, JsonResponse
-from django.middleware.csrf import get_token
+from django.template.loader import render_to_string
 from django.shortcuts import redirect, render
 from django.utils import timezone
 from django.views.decorators.http import require_GET, require_POST, require_http_methods
@@ -21,26 +20,14 @@ from django.views.decorators.http import require_GET, require_POST, require_http
 import google_photos
 import research
 from server import PUBLIC, STATIC_TYPES, RequestProblem, _safe_config, _validate_request
-from .models import Access, Audit, Batch, Invite, Rate
+from .models import Access, Audit, Batch, Invite
+from .research_service import limited, run_research
 
-RESEARCH_SLOTS = threading.BoundedSemaphore(2)
 PHOTO_SLOT = threading.BoundedSemaphore(1)
 
 
 def csrf_failure(request, reason=""):
     return JsonResponse({"error": "Security check failed. Reload the page and try again."}, status=403)
-
-
-def limited(key, cap, seconds=60):
-    now = timezone.now()
-    bucket = int(now.timestamp()) // seconds
-    digest = hashlib.sha256(key.encode()).hexdigest()
-    entry, _ = Rate.objects.get_or_create(key=f"{digest}:{bucket}",
-                                          defaults={"expires": now + timedelta(seconds=seconds)})
-    Rate.objects.filter(pk=entry.pk).update(count=F("count") + 1)
-    entry.refresh_from_db()
-    Rate.objects.filter(expires__lt=now).delete()
-    return entry.count > cap
 
 
 def error(message, status=400):
@@ -67,10 +54,10 @@ def sign_in(request):
         if limited("login-ip:" + request.META.get("REMOTE_ADDR", ""), 20, 300) or limited("login-user:" + username, 6, 300):
             return render(request, "account.html", {"page": "login", "error": "Too many attempts. Try again in five minutes."}, status=429)
         user = authenticate(request, username=username, password=request.POST.get("password", ""))
-        if user is not None:
-            access, _ = Access.objects.get_or_create(user=user)
+        generation = Access.active_generation(user) if user is not None else None
+        if generation is not None:
             login(request, user)
-            request.session["generation"] = str(access.generation)
+            request.session["generation"] = str(generation)
             Audit.objects.create(actor=user, action="login")
             return redirect("/")
         message = "Sign-in failed. Check your details or ask your admin about access."
@@ -90,10 +77,10 @@ def join(request):
     if request.method == "GET":
         return render(request, "account.html", {"page": "join"})
     if limited("join:" + request.META.get("REMOTE_ADDR", ""), 10, 300):
-        return error("Too many attempts. Try again in five minutes.", 429)
+        return render(request, "account.html", {"page": "join", "error": "Too many attempts. Try again in five minutes."}, status=429)
     raw = request.POST.get("token", "")
     if len(raw) > 100:
-        return error("Invite is invalid, expired or already used.")
+        return render(request, "account.html", {"page": "join", "error": "Invite is invalid, expired or already used."}, status=400)
     with transaction.atomic():
         invite = Invite.objects.filter(digest=hashlib.sha256(raw.encode()).hexdigest(), used=False,
                                        expires__gt=timezone.now()).select_related("user").first()
@@ -102,7 +89,7 @@ def join(request):
         form = SetPasswordForm(invite.user, request.POST)
         if form.is_valid():
             if not Invite.objects.filter(pk=invite.pk, used=False).update(used=True):
-                return error("Invite is invalid, expired or already used.")
+                return render(request, "account.html", {"page": "join", "error": "Invite is invalid, expired or already used."}, status=400)
             form.save()
             Audit.objects.create(action="invite_redeemed", target=invite.user_id)
             return render(request, "account.html", {"page": "done"})
@@ -161,14 +148,14 @@ def accounts(request):
             if user is None:
                 return error("Account not found.", 404)
             if action == "disable" and user.is_active and user.is_staff:
-                if User.objects.filter(is_staff=True, is_active=True).count() <= 1:
+                if not User.objects.filter(is_staff=True, is_active=True, access__state="active").exclude(pk=user.pk).exists():
                     return error("The last active admin cannot be disabled.", 409)
             if action == "approve":
                 if not user.has_usable_password():
                     return error("The member must choose a password through their invite first.", 409)
                 user.is_active = True
                 user.save(update_fields=["is_active"])
-                Access.objects.filter(user=user).update(state="active")
+                Access.objects.update_or_create(user=user, defaults={"state": "active"})
             elif action == "disable":
                 user.is_active = False
                 user.save(update_fields=["is_active"])
@@ -189,15 +176,8 @@ def workspace(request, asset=None):
     if asset:
         return FileResponse((PUBLIC / asset).open("rb"), content_type=STATIC_TYPES[(PUBLIC / asset).suffix])
     content = (PUBLIC / "index.html").read_text()
-    from django.utils.html import format_html
-    controls = format_html('<nav class="frame account-nav" aria-label="Account">Signed in as {} · '
-                           '<a href="/history">History</a> {} '
-                           '<form method="post" action="/logout"><input type="hidden" name="csrfmiddlewaretoken" value="{}">'
-                           '<button class="outline-button">Sign out</button></form></nav>',
-                           request.user.username,
-                           format_html('<a href="/admin">Admin</a>') if request.user.is_staff else "",
-                           get_token(request))
-    return HttpResponse(content.replace('<main class="frame"', str(controls) + '<main class="frame"'))
+    navigation = render_to_string("navigation.html", {"page": "research"}, request=request)
+    return HttpResponse(content.replace("<!-- account navigation -->", navigation))
 
 
 @require_GET
@@ -212,26 +192,10 @@ def config(request):
 @require_POST
 def research_api(request):
     try:
-        inputs, locality = _validate_request(payload(request), _safe_config(research)["maxBatch"])
-        if limited(f"research:{request.user.pk}", 10) or limited("research-global", 50, 3600):
-            return error("Research limit reached. Try again later.", 429)
-        if not RESEARCH_SLOTS.acquire(blocking=False):
-            return error("Research is busy. Try again shortly.", 503)
-        try:
-            result = research.research(inputs, locality)
-            if (not isinstance(result, dict) or result.get("mode") not in {"demo", "live"}
-                    or not isinstance(result.get("results"), list) or len(result["results"]) != len(inputs)):
-                return error("Research returned an invalid result.", 502)
-            if len(json.dumps(result)) > 2 * 1024 * 1024:
-                return error("The result is too large. Try a smaller batch.", 502)
-            batch = Batch.objects.create(user=request.user, mode=result["mode"], count=len(inputs),
-                                         result=result if result["mode"] == "demo" else None)
-            Audit.objects.create(actor=request.user, action="research", target=batch.pk)
-            return JsonResponse(result)
-        except Exception:
-            return error("Research failed. Check the local provider configuration.", 502)
-        finally:
-            RESEARCH_SLOTS.release()
+        data = payload(request)
+        if data.keys() - {"inputs", "locality"}:
+            raise RequestProblem(400, "Expected an object with inputs and optional locality.")
+        return JsonResponse(run_research(request.user, data.get("inputs"), data.get("locality", "Phnom Penh")))
     except RequestProblem as exc:
         return error(exc.message, exc.status)
 

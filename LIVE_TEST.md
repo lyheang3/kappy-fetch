@@ -28,3 +28,18 @@ First validate your search endpoint with `/search?q=some+venue&format=json` from
 | Nik the Greek, BKK1 | Official existing-partner branch at #64ZB Street 360; don't assume the deal is currently redeemable. [KAPPY listing](https://kappy-app.com/places/nik-the-greek/) |
 
 Review branch matches and follow citations before exporting. Repeat a known branch with its Maps link to check IDs; the export is input-oriented, so flag or remove duplicate IDs before any manual sheet transfer. A record without enough exact evidence is a valid abstention. Test Google Maps photos separately after the base search/model path is working.
+
+## Comparing a lower-tier model
+
+Run `python3 -m unittest discover -s tests -p test_research.py -v` for the offline contract. The fixtures check that quoted and numeric source IDs produce identical records, changing the model’s branch order preserves the picker, and unreadable output keeps the source links for manual review.
+
+To compare live models, configure staging as above. Set `KAPPY_MODEL_NAME` to the approved reference model and `COMPARISON_MODEL_ID` to the other approved ID on that endpoint. The following command fetches the excerpts once per venue and gives each model the same prompt, locality and excerpts.
+
+```sh
+.venv/bin/python compare_models.py --with-model "$COMPARISON_MODEL_ID" \
+  "Pizza 4P’s Phnom Penh" "Pizza 4P’s បឹងកេងកង១"
+```
+
+These two cases require room for four model calls. All four reference cases require room for eight in one run. Choose a smaller set if needed to stay within the approved cap. Repeated command invocations start a new process, so enforce the total allowance at the provider. A provider failure stops the command.
+
+Each JSON line contains one case with its shared public excerpts, validated outputs and changed fields. A case with no search evidence costs zero model calls. If both models abstain, the report records that neither validated a branch. Review branch addresses, record keys, citations and missing fields against the excerpts. Agreement on a wrong branch is still a failure.

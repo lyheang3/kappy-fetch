@@ -17,6 +17,7 @@ class El {
   setAttribute(k,v) {this.attributes[k]=v;}
   append(...children) {for(const e of children){this.children.push(e);e.parent=this;}}
   replaceChildren(...children) {this.children=[];this.append(...children);}
+  replaceWith(node) {const siblings=this.parent.children; siblings[siblings.indexOf(this)] = node; node.parent=this.parent;}
   remove() {if(this.parent)this.parent.children=this.parent.children.filter(n=>n!==this);}
   addEventListener(type, cb) {this.events[type]=cb;}
   focus() {focused=this;}
@@ -40,12 +41,12 @@ async function eventually(test) {
   assert.match(html, /Merchant Scout/);
   const nodes=Object.fromEntries([...html.matchAll(/<([a-z\-]+)[^>]*\bid="([^"]+)"/g)].map(m=>[m[2],new El(m[1])]));
   const servedCss=await (await fetch(origin+'/styles.css')).text();
-  assert.match(servedCss, /@media\(max-width:620px\)/);
+  assert.match(servedCss, /prefers-reduced-motion/);
   const js=await (await fetch(origin+'/app.js')).text();
-  const ctx = {document:{getElementById:k=>nodes[k],createElement:t=>new El(t),body:new El('body')},window:{location:{origin}},fetch:(path,...rest)=>fetch(origin+path,...rest),URL:TestURL,Blob,AbortSignal,Date,setTimeout,console};
+  const ctx = {document:{getElementById:k=>nodes[k],createElement:t=>new El(t),body:new El('body')},window:{location:{origin},matchMedia:()=>({matches:false})},fetch:(path,...rest)=>fetch(origin+path,...rest),URL:TestURL,Blob,AbortSignal,Date,setTimeout,console};
   vm.runInNewContext(js,ctx);
   await eventually(()=>nodes['mode-text'].textContent.includes('Demo'));
-  nodes['empty-sample'].click();
+  nodes['sample-button'].click();
   assert.equal(nodes.inputs.value.split('\n').length,3);
   nodes['research-form'].events.submit({preventDefault(){}});
   await eventually(()=>nodes['run-status'].textContent.includes('2 of 3'));

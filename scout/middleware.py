@@ -4,7 +4,7 @@ from django.contrib.auth import logout
 from django.core.exceptions import DisallowedHost
 
 import google_photos
-from server import SECURITY_HEADERS
+from server import PUBLIC_ASSETS, SECURITY_HEADERS
 from .models import Access
 
 
@@ -34,10 +34,10 @@ class AccessMiddleware:
 
     def __call__(self, request):
         if request.user.is_authenticated:
-            generation = Access.objects.filter(user=request.user).values_list("generation", flat=True).first()
-            if str(generation) != request.session.get("generation"):
+            generation = Access.active_generation(request.user)
+            if generation is None or str(generation) != request.session.get("generation"):
                 logout(request)
-        public = request.path in ("/login", "/join", "/styles.css", "/account.js", "/favicon.svg")
+        public = request.path in ("/login", "/join") or request.path[1:] in PUBLIC_ASSETS
         if not public and not request.user.is_authenticated:
             if request.path.startswith("/api/"):
                 return JsonResponse({"error": "Sign in to continue."}, status=401)

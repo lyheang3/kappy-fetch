@@ -26,6 +26,7 @@ STATIC_TYPES = {
     ".js": "text/javascript; charset=utf-8",
     ".mjs": "text/javascript; charset=utf-8",
     ".json": "application/json; charset=utf-8",
+    ".webmanifest": "application/manifest+json",
     ".svg": "image/svg+xml",
     ".webp": "image/webp",
     ".png": "image/png",
@@ -34,6 +35,10 @@ STATIC_TYPES = {
     ".ico": "image/x-icon",
     ".woff2": "font/woff2",
 }
+PUBLIC_ASSETS = (
+    "styles.css", "account.css", "account.js", "favicon.svg", "manifest.webmanifest",
+    "pwa.js", "sw.js", "icon-192.png", "icon-512.png", "street-scene.webp",
+)
 SECURITY_HEADERS = {
     "Cache-Control": "no-store",
     "X-Content-Type-Options": "nosniff",
@@ -42,7 +47,7 @@ SECURITY_HEADERS = {
     "Content-Security-Policy": (
         "default-src 'none'; "
         "script-src 'self'; style-src 'self'; img-src 'self' data:; "
-        "font-src 'self'; connect-src 'self'; base-uri 'none'; "
+        "font-src 'self'; connect-src 'self'; manifest-src 'self'; worker-src 'self'; base-uri 'none'; "
         "form-action 'self'; frame-ancestors 'none'; object-src 'none'"
     ),
     "Permissions-Policy": "camera=(), microphone=(), geolocation=()",
