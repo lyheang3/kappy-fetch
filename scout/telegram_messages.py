@@ -1,21 +1,26 @@
-"""Plain-text Telegram input and replies for the existing research result format."""
+"""Plain-text Telegram input and onboarding replies."""
+import re
+import unicodedata
+
+import research
+from .onboarding import EMPTY, GROUPS, INFO, UNREADABLE_MAP
 
 HELP = (
     "Send a venue name in Khmer or English, or a full Google Maps link. "
     "For a batch, put one venue on each line.\n\n"
     "Example\n/research WILD Phnom Penh\n\n"
     "Research defaults to Phnom Penh. For another city, put /near and the city on the first line, "
-    "then the venue on the next line.\n\n"
-    "If several branches match, resend the command listed for the branch you want."
+    "then the venue on the next line."
 )
 
-MODE_LABEL = {"demo": "Demo fixture · no live lookup", "live": "Live research"}
-STATUS_LABEL = {
-    "matched": "Branch matched",
-    "ambiguous": "Choose a branch",
-    "unverified": "Branch unverified",
-    "error": "Research failed",
-}
+LINK = re.compile(r"(?i)(?:\b[a-z][a-z\d+.-]*://|\bwww\.)[^\s<>]+|"
+                  r"(?<![@\w.])(?:[a-z0-9-]+\.)+(?:[a-z]{2,63})(?:/[^\s<>]*)?\b")
+
+
+def plain(value, limit=210):
+    value = "".join(char for char in unicodedata.normalize("NFKC", str(value))
+                    if unicodedata.category(char) not in {"Cf", "Cs"})
+    return " ".join(LINK.sub("", value).split())[:limit].strip()
 
 
 def parse_message(text):
@@ -42,64 +47,49 @@ def parse_message(text):
     return [line.strip() for line in text.split("\n") if line.strip()], locality
 
 
-def _venue_blocks(venue):
-    yield "\n".join([venue["name"], venue["address"], venue["category"],
-                     "Record key · " + venue["id"], "Checked · " + venue["checkedAt"]])
-    if venue.get("summary"):
-        yield venue["summary"]
-    for field in venue["fields"]:
-        status = field["status"].replace("_", " ").capitalize()
-        yield "\n".join(filter(None, [f"{field['label']} · {status}", field["value"],
-                                      field["sourceUrl"]]))
-    for contact in venue["contacts"]:
-        purpose = " · ".join(filter(None, [contact["name"], contact["role"], contact["channel"]]))
-        yield "\n".join([purpose, contact["value"], contact["sourceUrl"]])
-    if not venue["contacts"]:
-        yield "Public business contacts · None verified."
-    for photo in venue["photos"]:
-        links = dict.fromkeys(filter(None, [photo.get("sourceUrl"), photo.get("url")]))
-        yield "\n".join(["Photo reference · " + photo["rights"], *links])
-    if venue.get("mapsUrl"):
-        yield "Open in Google Maps\n" + venue["mapsUrl"]
-    if venue.get("website"):
-        yield "Venue website\n" + venue["website"]
-    for source in venue["sources"]:
-        yield source["title"] + "\n" + source["url"]
+def display_venue(venue, selection):
+    """Select supported values and keep source strings out of all Telegram payloads."""
+    rows = []
+    for group in selection.fields:
+        for key in GROUPS[group][1]:
+            label = research.FIELDS[key]
+            matches = [field for field in venue["fields"] if field["label"] == label
+                       and field["status"] in {"official", "reported", "public"} and plain(field["value"])]
+            cap = 4 if selection.detailed else 1
+            rows.extend({**field, "value": plain(field["value"]), "sourceUrl": ""} for field in matches[:cap])
+    contacts = []
+    if "contact" in selection.fields:
+        for row in venue["contacts"][:6 if selection.detailed else 2]:
+            if plain(row["value"]):
+                contacts.append({**row, "value": plain(row["value"]), "name": plain(row["name"]),
+                                 "role": plain(row["role"]), "channel": plain(row["channel"]), "sourceUrl": ""})
+    return {**venue, "name": plain(venue["name"]), "address": plain(venue["address"]) if "address" in selection.fields else "",
+            "fields": rows, "contacts": contacts, "sources": [], "photos": [], "website": "", "mapsUrl": ""}
 
 
-def _row_blocks(row, locality):
-    if row["status"] == "matched":
-        yield from _venue_blocks(row["venue"])
-        return
-    yield row["input"]
-    yield row["message"]
-    if row["status"] == "ambiguous":
-        yield "Send one command to research its branch."
-        prefix = "/research " if locality == "Phnom Penh" else f"/near {locality}\n"
-        for branch in row["candidates"]:
-            yield prefix + branch["query"]
-    for source in row.get("sources", []):
-        yield "Research lead · " + source["title"] + "\n" + source["url"]
+def venue_reply(venue, mode):
+    details = [venue["address"], *(f"{row['label']} · {row['value']}" for row in venue["fields"]),
+               *(f"{row['role']} · {' '.join(filter(None, (row['name'], row['value'])))}" for row in venue["contacts"])]
+    details = list(filter(None, details))
+    if not details:
+        return EMPTY
+    heading = [venue["name"]]
+    if mode == "demo":
+        heading.append("Demo record")
+    return "\n".join([*heading, *details])[:1980]
 
 
-def _units(text):
-    return len(text.encode("utf-16-le")) // 2
-
-
-def format_result(result, locality="Phnom Penh"):
+def format_result(result, locality="Phnom Penh", selection=INFO):
     replies = []
     for row in result["results"]:
-        heading = MODE_LABEL[result["mode"]] + " · " + STATUS_LABEL[row["status"]]
-        page = heading
-        limit = 4096 - _units(heading) - 2
-        for block in _row_blocks(row, locality):
-            # Only an oversized single block needs splitting. A code point takes at most two units.
-            step = limit // 2 if _units(block) > limit else len(block) or 1
-            for start in range(0, len(block), step):
-                part = block[start:start + step]
-                if _units(page) + 2 + _units(part) > 4096:
-                    replies.append(page)
-                    page = heading
-                page += "\n\n" + part
-        replies.append(page)
+        status = row["status"]
+        if status == "matched":
+            replies.append(venue_reply(display_venue(row["venue"], selection), result["mode"]))
+        elif status == "ambiguous":
+            prefix = "/research " if locality == "Phnom Penh" else f"/near {plain(locality, 120)}\n"
+            options = [prefix + plain(item["name"] + ", " + item["address"], 250) for item in row["candidates"][:6]]
+            replies.append("Choose the exact branch.\n" + "\n".join(options))
+        else:
+            kind = research.parse_input(row.get("input", ""))[0]
+            replies.append(UNREADABLE_MAP if kind in {"short", "unsupported"} else EMPTY)
     return replies

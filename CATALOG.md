@@ -93,27 +93,28 @@ cap at the gateway as the existing process cap resets between invocations.
 
 ## Telegram and photos
 
-- `/start` shows **Search venues**, **Information only**, **Find photos**, and **Browse batches** in approved
+- `/start` shows **Search venues · Full**, **Information only**, **Image only**, **Custom**, and **Browse batches** in approved
   private chats. `/search NAME | district=boeung-keng-kang | batch=bkk-20261130-01`
   searches by name or alias. `/maps FULL_URL` also looks up an allowed stored
   Place ID when the full URL contains one. Unsupported links can be retried with
   a name and street. `/batches` lists the most recent eight reviewed batches.
-- Choosing a branch runs the existing SearXNG and Gemini research pipeline. It
-  must match the chosen address before sending the CSV. Existing `/research`
-  and batch commands keep their original text output.
+- Choosing a branch runs the Telegram public-page research pipeline. Full
+  returns confirmed details and a CSV for the selected address. Existing
+  `/research` and batch commands also use the shorter Telegram reply.
 - `/info NAME` uses the same catalog and branch confirmation and replies with
   sourced text only. It skips CSV, image search, and photo delivery.
-- `/images NAME` uses SearXNG's image category without paying for a model call.
-  Enable at least one image engine on the configured SearXNG instance, and check
-  that `categories=images&format=json` returns usable result-page URLs before
-  rollout. Public image discovery depends on what the engines index. Facebook,
-  other social sources, and Maps can be opened as links. Scout does not sign in
-  to or scrape private pages.
+- `/images NAME` uses public image discovery without a model call. A Telegram
+  attachment requires a reviewed catalog reference or Wikimedia Commons
+  metadata that identifies the branch, creator and supported license.
+  Public images from social networks and other pages can be discovery leads.
 - Register a photo with `venue_catalog photo BRANCH --source PAGE --image HTTPS_IMAGE
   --credit CREDIT --permission LICENSE_OR_PERMISSION_PAGE --license LICENSE`.
   The operator must independently verify the exact branch, creator, URL and
-  copyright permission. Supported values are `cc0`, `cc-by-4.0`, and
-  `owner-permission`. Google Maps and restricted platform assets remain links.
+  copyright permission. Supported values are `cc0`, `cc-by-4.0`,
+  `owner-permission`, and `owner-preview`. Record `owner-preview` for documented
+  in-chat preview permission. The bot labels preview rights and includes named
+  attribution and license or permission buttons with the photo. The brief CSV
+  contains venue details only.
   Use `venue_catalog photo-revoke BRANCH --image HTTPS_IMAGE` to stop delivery
   when authorization changes, including previously issued photo buttons.
   Scout streams authorized photos into memory, validates and re-encodes them,

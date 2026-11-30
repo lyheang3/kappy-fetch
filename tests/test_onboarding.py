@@ -1,0 +1,183 @@
+import json
+import os
+import time
+import unittest
+from unittest.mock import patch
+
+import research
+from scout import onboarding, public_pages
+from scout.telegram_messages import format_result
+
+LOCALITY = "Phnom Penh"
+Q = "Q Specialty Coffee"
+Q_ADDRESS = "#22 Street 240, Daun Penh, Phnom Penh"
+Q_ALIAS = "22 St 240, Chaktomuk, Phnom Penh"
+Q_URL = "https://q.example/shop"
+Q_MENU = "https://q.example/menu"
+CUP_URL = "https://cup.example/shop"
+MISSING = "https://directory.example/unreadable"
+HOURS = "Opening hours: 07:00–18:00"
+MENU = "Flat white $3.50"
+ENVIRONMENT = {"KAPPY_AGENT_REACH_BIN": "/fixture/agent-reach", "KAPPY_SEARCH_URL": "http://localhost:8088/search",
+               "KAPPY_MODEL_NAME": "configured-gemini", "KAPPY_MODEL_URL": "http://127.0.0.1:8045/v1/chat"}
+
+
+def doc(number, url, body):
+    return {"id": number, "url": url, "title": "", "snippet": body}
+
+
+def claim(number, key, value, quote):
+    return {"source_id": number, "field": key, "value": value, "quote": quote}
+
+
+def candidate(number, name, address, *claims, **identity):
+    return {"source_id": number, "name": name, "address": address, "claims": list(claims), **identity}
+
+
+@patch.dict(os.environ, ENVIRONMENT, clear=True)
+class OnboardingTests(unittest.TestCase):
+    def test_q_aliases_unreadable_page_and_duplicate_urls_use_page_evidence(self):
+        q_page = f"{Q}\n{Q_ADDRESS}\n{HOURS}\n" + "Welcome to our neighborhood coffee shop. " * 3
+        alias_page = f"{Q}\n{Q_ALIAS}\n{MENU}\n" + "Enjoy our locally roasted specialty beans. " * 3
+        cup_page = f"CUP Specialty Coffee\n#29 Street 188, Phnom Penh\nOpening hours: 06:00–16:00\n" * 2
+        first = candidate(1, Q, Q_ADDRESS, claim(1, "regular_hours", "07:00–18:00", HOURS))
+        unrelated = candidate(2, "CUP Specialty Coffee", "#29 Street 188, Phnom Penh",
+                              claim(2, "regular_hours", "06:00–16:00", "Opening hours: 06:00–16:00"))
+        alias = candidate(3, Q, Q_ALIAS, claim(3, "price_examples", "$3.50", MENU),
+                          claim(3, "regular_hours", "00:00–23:59", "Opening hours: 00:00–23:59"))
+        seen = []
+
+        def extract(query, locality, documents, model, guidance, **options):
+            seen.append(tuple(item["url"] for item in documents))
+            self.assertEqual(model, "configured-gemini")
+            self.assertIn("public page text", options["policy"])
+            self.assertNotIn("accessibility", options["policy"].split("Only extract these claim keys:")[1])
+            self.assertNotIn(MISSING, seen[-1])
+            self.assertEqual(documents[0]["snippet"], q_page)
+            self.assertEqual(documents[0]["title"], "")
+            return {"candidates": [alias] if len(documents) == 3 else [first, unrelated]}
+
+        with (patch.object(public_pages, "discover", side_effect=[
+                [Q_URL, Q_URL + "?utm_source=duplicate#top", MISSING, CUP_URL], [Q_URL + "#dup"]]) as discover,
+              patch.object(public_pages, "read", side_effect=lambda url, _: {
+                  Q_URL: q_page, CUP_URL: cup_page, Q_MENU: alias_page, MISSING: ""}[url]) as read,
+              patch.object(public_pages, "searx", return_value=[Q_MENU]) as fallback,
+              patch.object(research, "_ask_model", side_effect=extract)):
+            selected = onboarding.Selection(("address", "hours", "menu"))
+            result = onboarding.run([Q], LOCALITY, selected)
+        row, = result["results"]
+        self.assertEqual(row["status"], "matched")
+        self.assertEqual(row["venue"]["address"], "#22 Street 240, Phnom Penh")
+        self.assertEqual(seen, [(Q_URL, CUP_URL), (Q_URL, CUP_URL, Q_MENU)])
+        self.assertEqual([call.args[0] for call in read.call_args_list], [Q_URL, MISSING, CUP_URL, Q_MENU])
+        self.assertIn("ភ្នំពេញ", discover.call_args.args[0])
+        fallback.assert_called_once()
+        self.assertEqual(row["venue"]["fields"][0]["quote"], HOURS)
+        reply, = format_result(result, selection=selected)
+        for detail in ("07:00–18:00", "$3.50"):
+            self.assertIn(detail, reply)
+        for leak in ("https://", "CUP Specialty Coffee", "00:00–23:59", "Chaktomuk", "Daun Penh"):
+            self.assertNotIn(leak, reply)
+
+    @patch.object(research, "_official_domains", return_value={"sample.example"})
+    def test_real_branches_have_scoped_hours_and_share_only_explicit_menu(self, _official):
+        name = "Sample Bean"
+        left, right = "#14 Street 130, Phnom Penh", "#26 Street 51, Phnom Penh"
+        west = f"{name}\n{left}\nOpen daily 07:00–16:00\nKitchen hours 08:00–15:00"
+        east = f"{name}\n{right}\nOpen daily 09:00–20:00\nPickup hours 10:00–19:00\nDelivery hours 11:00–18:00"
+        chain = f"{name}\nAll locations serve Espresso $2.00.\nAll locations: Opening hours 08:00–17:00."
+        directory = f"{name}\n{left}\nOpen daily 09:00–20:00\n{right}\nOpen daily 07:00–16:00"
+        docs = {d["id"]: d for d in (
+            doc(1, "https://sample.example/west", west), doc(2, "https://sample.example/east", east),
+            doc(3, "https://sample.example/menu", chain), doc(4, "https://listing.example/venues", directory))}
+        shared = (claim(3, "price_examples", "$2.00", "All locations serve Espresso $2.00."),
+                  claim(3, "regular_hours", "08:00–17:00", "All locations: Opening hours 08:00–17:00."))
+        model = {"candidates": [
+            candidate(1, name, left, claim(1, "regular_hours", "07:00–16:00", "Open daily 07:00–16:00"),
+                      claim(1, "kitchen_hours", "08:00–15:00", "Kitchen hours 08:00–15:00"),
+                      claim(4, "regular_hours", "09:00–20:00", "Open daily 09:00–20:00"), *shared),
+            candidate(2, name, right, claim(2, "regular_hours", "09:00–20:00", "Open daily 09:00–20:00"),
+                      claim(2, "pickup_hours", "10:00–19:00", "Pickup hours 10:00–19:00"),
+                      claim(2, "delivery_hours", "11:00–18:00", "Delivery hours 11:00–18:00"), *shared),
+        ]}
+        selected = onboarding.Selection(("address", "hours", "menu"))
+        venues = onboarding._evidence_groups(model, docs, name, LOCALITY, selected, ())
+        self.assertEqual([v["address"] for v in venues], [left, right])
+        details = [{row["label"]: row["value"] for row in v["fields"]} for v in venues]
+        self.assertEqual(details[0], {"Walk-in hours": "07:00–16:00", "Kitchen hours": "08:00–15:00",
+                                      "Price examples": "$2.00"})
+        self.assertEqual(details[1], {"Walk-in hours": "09:00–20:00", "Pickup hours": "10:00–19:00",
+                                      "Delivery hours": "11:00–18:00", "Price examples": "$2.00"})
+        exact = onboarding._evidence_groups(model, docs, name + ", " + right, LOCALITY, selected, ())
+        self.assertEqual([v["address"] for v in exact], [right])
+        with (patch.object(public_pages, "discover", return_value=[d["url"] for d in docs.values()]),
+              patch.object(public_pages, "read", side_effect=lambda url, _: next(
+                  d["snippet"] + "\n" + "Extra venue information. " * 5 for d in docs.values() if d["url"] == url)),
+              patch.object(public_pages, "searx", return_value=[]),
+              patch.object(research, "_ask_model", return_value=model)):
+            result = onboarding.run([name], LOCALITY, selected)
+        self.assertEqual(result["results"][0]["status"], "ambiguous")
+        self.assertIn("/research Sample Bean, " + left, format_result(result)[0])
+
+    def test_pin_corroborates_named_street_aliases_and_binds_full_maps_url(self):
+        pin = "11.55713,104.92546"
+        a, b = "Pasteur Street, Daun Penh, Phnom Penh", "Rue Pasteur, Chaktomuk, Phnom Penh"
+        left, right = f"{Q}\n{a}\n{pin}", f"{Q}\n{b}\n{pin}"
+        docs = {1: doc(1, Q_URL, left), 2: doc(2, Q_MENU, right)}
+        model = {"candidates": [candidate(1, Q, a, pin=pin), candidate(2, Q, b, pin=pin)]}
+        selection = onboarding.Selection(("address",))
+        same = onboarding._evidence_groups(model, docs, Q, LOCALITY, selection, (11.55713, 104.92546))
+        self.assertEqual([venue["address"] for venue in same], [pin.replace(",", ", ") + " · Phnom Penh"])
+        self.assertFalse(onboarding._evidence_groups(model, docs, Q, LOCALITY, selection, (11.56, 104.9)))
+
+    def test_optional_fallback_without_agent_and_no_extraction_for_unreadable_pages(self):
+        del os.environ["KAPPY_AGENT_REACH_BIN"]
+        with (patch.object(public_pages, "_invoke", return_value=b"") as invoke,
+              patch.object(research, "_request_json", return_value={"results": [
+                  {"url": Q_URL, "content": Q + " " + Q_ADDRESS + " " + HOURS}
+              ]}) as search, patch.object(research, "_ask_model") as model):
+            result = onboarding.run([Q], LOCALITY, onboarding.INFO)
+        self.assertEqual(search.call_count, 2)
+        invoke.assert_called_once()
+        model.assert_not_called()
+        self.assertEqual(format_result(result), [onboarding.EMPTY])
+        with patch.object(public_pages, "searx", return_value=[]) as fallback:
+            del os.environ["KAPPY_SEARCH_URL"]
+            self.assertEqual(onboarding.run(["WILD Phnom Penh"], LOCALITY, onboarding.INFO)["mode"], "demo")
+            fallback.assert_not_called()
+
+    def test_agent_configured_but_unavailable_uses_searx_and_direct_reader(self):
+        body = f"{Q}\n{Q_ADDRESS}\n{HOURS}\n" + "More real venue text. " * 5
+        model_output = {"candidates": [candidate(1, Q, Q_ADDRESS, claim(1, "regular_hours", "07:00–18:00", HOURS))]}
+        with (patch.object(public_pages, "_invoke", side_effect=[b"", b"", body.encode()]) as invoke,
+              patch.object(public_pages, "searx", return_value=[Q_URL]) as fallback,
+              patch.object(research, "_ask_model", return_value=model_output)):
+            result = onboarding.run([Q], LOCALITY, onboarding.Selection(("hours",)))
+        self.assertIn("07:00–18:00", format_result(result)[0])
+        self.assertEqual(invoke.call_count, 3)
+        fallback.assert_called_once()
+
+    def test_reach_adapter_uses_installed_web_channels_and_no_denial_fallback(self):
+        deadline = time.monotonic() + 10
+        fake_page = ("Readable public content. " * 8) + "[Official page](https://q.example)"
+        envelope = {"ok": True, "items": [{"url": Q_URL, "text": fake_page}]}
+        with patch.object(public_pages, "_invoke", return_value=json.dumps(envelope).encode()) as invoke:
+            self.assertEqual(public_pages.discover(Q, deadline), [Q_URL])
+            self.assertIn("Official page", public_pages.read(Q_URL, deadline))
+            self.assertEqual(invoke.call_args_list[0].args[0],
+                             ["/fixture/agent-reach", "web", "search", Q, "--limit", "6", "--backend", "exa"])
+            self.assertEqual(invoke.call_args_list[1].args[0][-2:], [Q_URL, "/fixture/agent-reach"])
+        denied = {"ok": False, "error": {"code": "PLATFORM_BLOCKED"}}
+        with (patch.object(public_pages, "_invoke", return_value=json.dumps(denied).encode()) as invoke,
+              patch.object(public_pages, "searx") as fallback):
+            self.assertEqual(format_result(onboarding.run([Q], LOCALITY, onboarding.INFO)), [onboarding.EMPTY])
+            invoke.assert_called_once()
+            fallback.assert_not_called()
+
+    def test_readable_html_omits_hidden_text(self):
+        page = public_pages._Page()
+        page.feed("<head><title>search title</title></head><p>Actual hours</p><script>fake hours</script>")
+        self.assertEqual(public_pages._text("".join(page.parts)), "Actual hours")
+        for bad in ("http://q.example", "https://maps.google.com/maps/place/Test", "https://127.0.0.1/",
+                    "https://someone@q.example", "https://q.example:80"):
+            self.assertEqual(public_pages.page_url(bad), "")

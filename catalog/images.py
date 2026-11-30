@@ -1,17 +1,23 @@
-from http.client import HTTPException, HTTPSConnection
+from http.client import HTTPException
 from io import BytesIO
-import ipaddress
 import os
-import socket
 import ssl
-from urllib.parse import urlencode, urlsplit
+import time
+from urllib.parse import unquote, urlencode, urlsplit
 
 import research
+from scout.onboarding import _contains, street_address
+from scout.public_pages import PublicHTTPSConnection, _Page, discover, page_url, searx
+from scout.telegram_messages import plain
 from .models import PhotoReference
 from .service import clean
 
 MAX_IMAGE = 4 * 1024 * 1024
-LICENSES = {"cc0", "cc-by-4.0", "owner-permission"}
+LICENSES = {"cc0", "cc-by-4.0", "owner-permission", "owner-preview"}
+COMMONS_LICENSES = {
+    "https://creativecommons.org/publicdomain/zero/1.0": "cc0",
+    "https://creativecommons.org/licenses/by/4.0": "cc-by-4.0",
+}
 LINK_ONLY = {"google", "googleusercontent", "gstatic", "goo.gl", "facebook.com", "fbcdn.net", "instagram.com",
              "cdninstagram.com", "tiktok.com", "tiktokcdn.com", "tripadvisor.com"}
 
@@ -30,13 +36,11 @@ def _attachment_url(value):
 
 def add_photo_reference(branch, source, image, credit, permission, license_name):
     if license_name not in LICENSES:
-        raise ValueError("Use cc0, cc-by-4.0 or documented owner-permission.")
+        raise ValueError("Use cc0, cc-by-4.0, owner-permission or owner-preview with documented permission.")
     source, image = _attachment_url(source), _attachment_url(image)
     permission = _attachment_url(permission)
-    if license_name != "owner-permission":
-        path = "/publicdomain/zero/1.0" if license_name == "cc0" else "/licenses/by/4.0"
-        if permission.rstrip("/") != "https://creativecommons.org" + path:
-            raise ValueError("Record the license's canonical URL.")
+    if not license_name.startswith("owner-") and COMMONS_LICENSES.get(permission.rstrip("/")) != license_name:
+        raise ValueError("Record the license's canonical URL.")
     return PhotoReference.objects.update_or_create(branch=branch, image_url=image, defaults={
         "source_url": source, "credit": clean(credit, 200), "permission_url": permission, "license": license_name,
         "active": True,
@@ -63,19 +67,80 @@ def image_links(query):
     return links
 
 
-class PublicHTTPSConnection(HTTPSConnection):
-    def connect(self):
-        addresses = {result[4][0] for result in socket.getaddrinfo(self.host, self.port, type=socket.SOCK_STREAM)}
-        if not addresses or any(not addr.is_global or addr.is_multicast or addr.is_reserved or addr.is_site_local
-                                for addr in map(ipaddress.ip_address, addresses)):
-            raise ValueError("The photo host does not resolve exclusively to public addresses.")
-        address = min(addresses, key=lambda item: (":" in item, item))
-        sock = socket.create_connection((address, self.port), self.timeout)
-        try:
-            self.sock = self._context.wrap_socket(sock, server_hostname=self.host)
-        except BaseException:
-            sock.close()
-            raise
+def _metadata(info, name, marker):
+    if not isinstance(info, dict) or info.get("mime") not in ("image/jpeg", "image/png", "image/webp"):
+        return None
+    data = info.get("extmetadata")
+    if not isinstance(data, dict):
+        return None
+
+    def value(key):
+        entry = data.get(key)
+        return research._trim(entry.get("value"), 4500) if isinstance(entry, dict) else ""
+
+    if value("Restrictions") or value("Permission"):
+        return None
+    description = _Page()
+    description.feed(value("ImageDescription"))
+    body = "".join(description.parts)
+    if not (_contains(body, name) and street_address(body) == marker):
+        return None
+    license_url = value("LicenseUrl").rstrip("/")
+    license_name = COMMONS_LICENSES.get(license_url)
+    if not license_name:
+        return None
+    author = _Page()
+    author.feed(value("Attribution") or value("Artist"))
+    credit = plain("".join(author.parts), 200)
+    if not credit:
+        return None
+    try:
+        source_url = _attachment_url(info.get("descriptionurl"))
+        image_url = _attachment_url(info.get("url"))
+    except ValueError:
+        return None
+    if (urlsplit(source_url).hostname != "commons.wikimedia.org"
+            or urlsplit(image_url).hostname != "upload.wikimedia.org"):
+        return None
+    return PhotoReference(source_url=source_url, image_url=image_url, credit=credit,
+                          permission_url=license_url, license=license_name)
+
+
+def find_images(query, name):
+    """Search public leads and deliver only a branch-specific photo with verified license metadata."""
+    if not (marker := street_address(query)) or not (research._value("KAPPY_AGENT_REACH_BIN")
+                                                     or research._value("KAPPY_SEARCH_URL")):
+        return None
+    deadline = time.monotonic() + 16
+    search = query + " storefront photos"
+    try:
+        leads = discover(search, min(deadline, time.monotonic() + 5))
+    except PermissionError:
+        return None
+    leads += searx(search, min(deadline, time.monotonic() + 4), images=True)
+    titles = []
+    for raw in leads:
+        parsed = urlsplit(page_url(raw))
+        if parsed.hostname == "commons.wikimedia.org" and parsed.path.startswith("/wiki/File:"):
+            titles.append(unquote(parsed.path.split("/wiki/", 1)[1]))
+    params = {"action": "query", "format": "json", "prop": "imageinfo", "iiprop": "url|mime|extmetadata",
+              "iiextmetadatafilter": "ImageDescription|Artist|Attribution|LicenseUrl|Restrictions|Permission"}
+    if titles:
+        params["titles"] = "|".join(sorted(set(titles))[:5])
+    else:
+        params.update(generator="search", gsrsearch=f'"{name}" "{marker[1]}"', gsrnamespace=6, gsrlimit=5)
+    try:
+        response = research._request_json("https://commons.wikimedia.org/w/api.php?" + urlencode(params),
+                                          timeout=max(0.05, min(deadline - time.monotonic(), 6)))
+    except research.ProviderError:
+        return None
+    result = response.get("query")
+    pages = result.get("pages") if isinstance(result, dict) else None
+    for page in list(pages.values())[:5] if isinstance(pages, dict) else ():
+        infos = page.get("imageinfo") if isinstance(page, dict) else None
+        if isinstance(infos, list) and infos and (photo := _metadata(infos[0], name, marker)):
+            return photo
+    return None
 
 
 def fetch_photo(url):

@@ -11,6 +11,7 @@ from django.db import close_old_connections
 
 from server import RequestProblem
 from .models import Access
+from .onboarding import INFO
 from .research_service import run_research
 from .telegram_messages import HELP, format_result, parse_message
 from .telegram_transport import TelegramError
@@ -69,7 +70,7 @@ def dispatch(update, members, send, catalog=None):
         replies = [str(exc)]
     else:
         try:
-            replies = format_result(run_research(user, inputs, locality), locality) if inputs else [HELP]
+            replies = format_result(run_research(user, inputs, locality, selection=INFO), locality) if inputs else [HELP]
         except RequestProblem as exc:
             replies = [exc.message]
     for index, reply in enumerate(replies):

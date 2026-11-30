@@ -80,6 +80,12 @@ class TelegramTransportTests(unittest.TestCase):
             self.assertIn(f'name="{kind}"; filename="{filename}"'.encode(), request.data)
             self.assertIn(b"sample", request.data)
             self.assertIn(b"protect_content", request.data)
+        self.response({"ok": True, "result": {"message_id": 4}})
+        self.client.attach(41, "photo", b"sample", "Test Author · cc-by-4.0",
+                           keyboard=[[{"text": "License", "url": "https://creativecommons.org/licenses/by/4.0/"}]])
+        data = self.open.call_args.args[0].data
+        self.assertIn(b'name="reply_markup"', data)
+        self.assertIn(b'"text": "License"', data)
         self.response({"ok": True, "result": True})
         self.client.answer("callback-1", "Choose again")
         self.assertEqual(json.loads(self.open.call_args.args[0].data)["callback_query_id"], "callback-1")

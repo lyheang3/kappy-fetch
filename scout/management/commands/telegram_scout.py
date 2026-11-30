@@ -8,6 +8,7 @@ from django.db import DatabaseError
 import research
 from server import RequestProblem, _validate_request
 from scout.models import Access
+from scout.onboarding import provider_mode
 from scout.telegram_messages import HELP, format_result, parse_message
 from scout.telegram_transport import TelegramClient, TelegramError
 from scout.telegram_worker import member_bindings, poll
@@ -50,7 +51,7 @@ class Command(BaseCommand):
                     raise CommandError("Cannot read Scout membership. Check the state directory and database migrations.") from None
                 if not has_member:
                     raise CommandError("Link at least one approved, active Scout member before polling.")
-                self.stdout.write(f"Starting Telegram polling in {research.config()['mode']} mode.")
+                self.stdout.write(f"Starting Telegram polling in {provider_mode()} mode.")
                 try:
                     poll(client, members, settings.STATE)
                 except KeyboardInterrupt:
