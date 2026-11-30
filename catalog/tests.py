@@ -170,6 +170,23 @@ class CatalogTests(TestCase):
         self.client_api.attach.assert_not_called()
         images.assert_not_called()
 
+    @patch("catalog.bot.result_photos", return_value=[])
+    @patch("catalog.bot.run_research")
+    def test_find_button_uses_unique_reviewed_branch_and_exact_listing(self, run, photos):
+        branch = self.add_branch()
+        run.return_value = research.research(["WAT Chocolate BKK1, #64 Street 360, Phnom Penh"])
+        self.message("/start")
+        self.click(self.buttons()["🔎 Find a venue"])
+        self.message("WAT")
+
+        _, reply, keyboard = self.client_api.send.call_args.args
+        self.assertIn("WAT Chocolate Store & Café BKK1", reply)
+        self.assertIn("query_place_id=test-place-1", keyboard[0][0]["url"])
+        self.assertIn("More", [row[0]["text"] for row in keyboard])
+        photos.assert_called_once()
+        self.assertEqual(photos.call_args.args[2].pk, branch.pk)
+        self.client_api.attach.assert_not_called()
+
     @patch("catalog.bot.find_images")
     @patch("catalog.bot.run_research")
     def test_custom_selection_keeps_choices_private_and_drives_research(self, run, images):
@@ -179,6 +196,8 @@ class CatalogTests(TestCase):
         Access.objects.create(user=other, state="active")
         members = {41: self.user.pk, 42: other.pk}
         self.message("/start")
+        self.click(self.buttons()["🔎 Find a venue"])
+        self.click(self.buttons()["Research modes"])
         self.click(self.buttons()["Custom"])
         initial = self.buttons()
         self.assertNotIn("Run", initial)
@@ -188,9 +207,10 @@ class CatalogTests(TestCase):
         self.assertIn("expired", self.client_api.answer.call_args.args[1])
         self.click(initial["+ Hours"])
         self.assertIn("Hours\nConcise", self.client_api.send.call_args.args[1])
+        updated = self.buttons()
         self.click(initial["+ Address"])
         self.assertIn("expired", self.client_api.answer.call_args.args[1])
-        self.click(self.buttons()["Detailed"])
+        self.click(updated["Detailed"])
         self.assertIn("Hours\nDetailed", self.client_api.send.call_args.args[1])
         run_button = self.buttons()["Run"]
         self.click(other_buttons["Cancel"], 42, 42, members)
@@ -367,7 +387,7 @@ class CatalogTests(TestCase):
         first, menu, _ = [json.loads(call.args[0].data) for call in request.call_args_list]
         self.assertIn("callback_query", first["allowed_updates"])
         self.assertEqual([row[0]["text"] for row in menu["reply_markup"]["inline_keyboard"]],
-                         ["Search venues · Full", "Information only", "Image only", "Custom", "Browse batches"])
+                         ["🔎 Find a venue"])
 
     def test_queue_writes_spreadsheet_safe_csv(self):
         self.add_lead(name="=1+1")

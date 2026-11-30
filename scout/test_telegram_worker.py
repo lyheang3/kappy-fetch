@@ -4,17 +4,19 @@ import os
 from io import BytesIO, StringIO
 from pathlib import Path
 from tempfile import TemporaryDirectory
-from unittest.mock import Mock, patch
+from time import monotonic
+from unittest.mock import ANY, Mock, patch
 from uuid import uuid4
 
 from django.contrib.auth.models import User
 from django.core.management import call_command, CommandError
-from django.test import SimpleTestCase, TestCase
+from django.test import SimpleTestCase, TestCase, override_settings
 
 from .models import Access, Audit, Batch, Rate
 from .research_service import run_research
 from .telegram_messages import HELP
-from .telegram_transport import TelegramError
+from .onboarding import FULL, _evidence_groups
+from .telegram_transport import TelegramError, _api_error
 from .telegram_worker import UPDATE_LIFETIME, dispatch, member_bindings, poll
 
 
@@ -24,8 +26,22 @@ def private_update(text="WILD Phnom Penh", uid=41, **message):
 
 
 TEST_TOKEN = "123:" + "x" * 32
+Q_FIXTURE = Path(__file__).resolve().parents[1] / "tests/fixtures/q-specialty-coffee-street-163.json"
 
 
+def callback_update(data, message_id, uid=41, callback_id="tap"):
+    return {"callback_query": {"id": callback_id, "from": {"id": uid, "is_bot": False},
+                               "message": {"message_id": message_id, "chat": {"id": uid, "type": "private"}},
+                               "data": data}}
+
+
+def photo_fixture(index):
+    return {"content": b"fixture-jpeg" + bytes([index]), "credit": f"Fixture photographer {index}",
+            "license": "cc-by-4.0", "source_url": f"https://images.example/photo/{index}",
+            "permission_url": "https://creativecommons.org/licenses/by/4.0/"}
+
+
+@override_settings(CATALOG_ENABLED=False)
 class TelegramDispatchTests(TestCase):
     def setUp(self):
         self.user = User.objects.create_user("telegram-member@example.test")
@@ -154,6 +170,218 @@ class TelegramDispatchTests(TestCase):
             self.assertFalse((Path(directory) / "telegram-123.cursor").exists())
         opener.return_value.open.assert_not_called()
 
+    @patch("catalog.bot.time.sleep")
+    @patch("catalog.bot.result_photos", return_value=[photo_fixture(1), photo_fixture(2)])
+    @patch("catalog.bot.run_research")
+    @patch("scout.telegram_transport.build_opener")
+    def test_poll_button_path_after_album(self, opener, run, photos, _sleep):
+        fixture = json.loads(Q_FIXTURE.read_text())
+        other = User.objects.create_user("other-member@example.test")
+        Access.objects.create(user=other, state="active")
+        self.members[42] = other.pk
+        keyboards, updates, methods, texts = {}, [], [], []
+        update_ids = iter(range(100, 120))
+        message_ids = iter(range(1, 30))
+        card_id = 3
+
+        def tap(message_id, label, uid=41):
+            data = next(button["callback_data"] for row in keyboards[message_id] for button in row
+                        if button["text"] == label)
+            return callback_update(data, message_id, uid)
+
+        def request(http, **options):
+            method = http.full_url.rsplit("/", 1)[1]
+            methods.append(method)
+            body = json.loads(http.data) if method != "sendMediaGroup" else None
+            if method == "getUpdates":
+                self.assertEqual(body["allowed_updates"], ["message", "callback_query"])
+                if not updates:
+                    raise KeyboardInterrupt
+                item = updates.pop(0)()
+                result = [{**item, "update_id": next(update_ids)}]
+            elif method == "answerCallbackQuery":
+                result = True
+            elif method == "sendMediaGroup":
+                self.assertIn(b'attach://', http.data)
+                self.assertIn(b'fixture-jpeg', http.data)
+                self.assertIn(b'Fixture photographer 2', http.data)
+                self.assertNotIn(b'reply_markup', http.data)
+                result = [{"message_id": 90}, {"message_id": 91}]
+            elif method == "sendMessage":
+                mid = next(message_ids)
+                texts.append((body["chat_id"], body["text"]))
+                keyboards[mid] = body["reply_markup"]["inline_keyboard"]
+                result = {"message_id": mid}
+            elif method == "editMessageReplyMarkup":
+                mid = body["message_id"]
+                keyboards[mid] = body["reply_markup"]["inline_keyboard"]
+                result = {"message_id": mid}
+            else:
+                self.fail(f"Unexpected method {method}")
+            return BytesIO(json.dumps({"ok": True, "result": result}).encode())
+
+        updates.extend([
+            lambda: private_update("/start"),
+            lambda: tap(1, "🔎 Find a venue"),
+            lambda: private_update(fixture["name"]),
+            lambda: tap(card_id, "More", uid=42),
+            lambda: tap(card_id, "More"),
+            lambda: tap(card_id, "Contacts"),
+            lambda: tap(5, "Back"),
+            lambda: tap(card_id, "Menu"),
+            lambda: tap(6, "Back"),
+            lambda: tap(card_id, "Back"),
+        ])
+        env = {"KAPPY_TELEGRAM_BOT_TOKEN": TEST_TOKEN, "KAPPY_TELEGRAM_MEMBERS": json.dumps(self.members),
+               "KAPPY_OFFICIAL_DOMAINS": "q.example"}
+        opener.return_value.open.side_effect = request
+        with TemporaryDirectory() as directory, self.settings(STATE=Path(directory)), patch.dict(os.environ, env, clear=True):
+            venues = _evidence_groups(fixture["model"], {item["id"]: item for item in fixture["sources"]},
+                                      fixture["name"], fixture["locality"], FULL, ())
+            self.assertEqual(len(venues), 1)
+            run.return_value = {"mode": "live", "results": [{"status": "matched", "venue": venues[0]}]}
+            call_command("telegram_scout", "--poll", stdout=StringIO())
+        self.assertEqual([label for _, label in texts[:2]], [
+            "KAPPY Merchant Scout", "Type a venue name or paste a Google Maps link.",
+        ])
+        card_text = texts[2][1]
+        self.assertIn("☕ Q Specialty Coffee · Phnom Penh", card_text)
+        self.assertIn("#12 Street 163", card_text)
+        self.assertIn("07:00–18:00", card_text)
+        for hidden in ("Flat white", "+855", "Google Maps", "https://", "Dogs"):
+            self.assertNotIn(hidden, card_text)
+        self.assertEqual(texts[3], (42, "That button expired."))
+        self.assertIn("+855 12 345 678", texts[4][1])
+        self.assertIn("Flat white", texts[5][1])
+        self.assertTrue(all("https://" not in body for _, body in texts))
+        self.assertEqual(methods.count("answerCallbackQuery"), 8)
+        media_at = methods.index("sendMediaGroup")
+        self.assertEqual(methods[media_at + 1], "sendMessage")
+        self.assertEqual(methods[methods.index("editMessageReplyMarkup") - 1], "answerCallbackQuery")
+        self.assertIn("More", [button["text"] for row in keyboards[card_id] for button in row])
+        self.assertEqual(sum("☕ Q Specialty Coffee" in body for _, body in texts), 1)
+        run.assert_called_once()
+        photos.assert_called_once()
+
+    @patch.dict(os.environ, {}, clear=True)
+    def test_navigation_discards_stale_prompt_and_keeps_real_branches_distinct(self):
+        from catalog.bot import CatalogChat, TTL
+        client = Mock()
+        bot = CatalogChat(client)
+
+        def message(text):
+            dispatch(private_update(text), self.members, client.send, bot)
+
+        def button(label):
+            return next(item["callback_data"] for row in client.send.call_args.args[2] for item in row
+                        if item["text"] == label)
+
+        def tap(data):
+            dispatch(callback_update(data, 1), self.members, client.send, bot)
+
+        now = monotonic()
+        with patch("catalog.bot.time.monotonic", return_value=now - TTL - 1):
+            message("/start")
+            find = button("🔎 Find a venue")
+        tap(find)
+        self.assertIn("expired", client.answer.call_args.args[1])
+        tap(button("🔎 Find a venue"))
+        cancel = button("Cancel")
+        tap(button("Back"))
+        self.assertEqual(client.send.call_args.args[1], "KAPPY Merchant Scout")
+        tap(cancel)
+        self.assertEqual(client.send.call_args.args[1], "That button expired.")
+        tap(button("🔎 Find a venue"))
+        tap(button("Cancel"))
+        self.assertEqual(client.send.call_args.args[1], "Search cancelled.")
+        message("WAT Chocolate")
+        self.assertEqual(client.send.call_args.args[1], "Tap Find a venue to start.")
+        tap(button("🔎 Find a venue"))
+        tap(button("Research modes"))
+        tap(button("Information only"))
+        message("WAT Chocolate")
+        self.assertIn("Several branches", client.send.call_args.args[1])
+        keyboard = client.send.call_args.args[2]
+        labels = {item["text"]: item["callback_data"] for row in keyboard for item in row}
+        bkk = next(label for label in labels if "BKK1" in label)
+        riverside = next(label for label in labels if "Riverside" in label)
+        tap(labels[bkk])
+        self.assertIn("BKK1", client.send.call_args.args[1])
+        tap(labels[riverside])
+        self.assertEqual(client.send.call_args.args[1], "That button expired.")
+        client.attach.assert_not_called()
+
+    @patch("catalog.bot.run_research", wraps=run_research)
+    @patch.dict(os.environ, {}, clear=True)
+    def test_session_revoked_during_callback_acknowledgment_prevents_lookup(self, run):
+        from catalog.bot import CatalogChat
+        client = Mock()
+        bot = CatalogChat(client)
+        dispatch(private_update("/start"), self.members, client.send, bot)
+        find = client.send.call_args.args[2][0][0]["callback_data"]
+        dispatch(callback_update(find, 1), self.members, client.send, bot)
+        dispatch(private_update("WAT Chocolate"), self.members, client.send, bot)
+        run.reset_mock()
+        branch = client.send.call_args.args[2][0][0]["callback_data"]
+        client.answer.side_effect = lambda *args: Access.objects.filter(user=self.user).update(generation=uuid4())
+        dispatch(callback_update(branch, 3), self.members, client.send, bot)
+        run.assert_not_called()
+
+    @patch("catalog.bot.time.sleep")
+    @patch("catalog.bot.result_photos")
+    def test_result_card_for_zero_one_three_and_rejected_attachments(self, photos, _sleep):
+        from catalog.bot import CatalogChat
+        with patch.dict(os.environ, {}, clear=True):
+            for count, failure in ((0, None), (1, None), (3, None), (2, 400), (2, 500)):
+                with self.subTest(count=count, failure=failure):
+                    client = Mock()
+                    if failure:
+                        client.album.side_effect = _api_error(failure)
+                    bot = CatalogChat(client)
+                    photos.return_value = [photo_fixture(index) for index in range(count)]
+                    dispatch(private_update("/start"), self.members, client.send, bot)
+                    find = client.send.call_args.args[2][0][0]["callback_data"]
+                    dispatch(callback_update(find, 1), self.members, client.send, bot)
+                    dispatch(private_update(), self.members, client.send, bot)
+                    self.assertIn("☕ WILD Phnom Penh", client.send.call_args.args[1])
+                    self.assertEqual(client.attach.call_count, int(count == 1))
+                    self.assertEqual(client.album.call_count, int(count > 1))
+                    if count == 1:
+                        self.assertIn("Source", client.attach.call_args.args[3])
+                        self.assertEqual(client.attach.call_args.kwargs["parse_mode"], "HTML")
+
+    @patch("catalog.bot.result_photos", return_value=[])
+    @patch("catalog.bot.google_photos.rating_for_branch")
+    def test_live_rating_and_exact_map_link_require_worker_opt_in(self, rating, _photos):
+        from catalog.bot import CatalogChat
+        import research
+
+        exact = "https://www.google.com/maps/place/WILD/"
+        rating.return_value = {"rating": 4.6, "mapsUrl": exact, "attributions": [{"name": "Fixture Maps Data"}]}
+        with patch.dict(os.environ, {}, clear=True):
+            result = research.research(["WILD Phnom Penh"])
+        env = {
+            "KAPPY_TELEGRAM_GOOGLE_RATINGS": "1",
+            "KAPPY_GOOGLE_PLACES_API_KEY": "fixture-test-places-key",
+            "KAPPY_GOOGLE_TERMS_URL": "https://site.example/terms",
+            "KAPPY_GOOGLE_PRIVACY_URL": "https://site.example/privacy",
+        }
+        for mode, enabled in (("live", False), ("demo", True), ("live", True)):
+            with self.subTest(mode=mode, enabled=enabled):
+                client = Mock()
+                bot = CatalogChat(client)
+                with patch.dict(os.environ, env if enabled else {}, clear=True), \
+                        patch("catalog.bot.run_research", return_value={**result, "mode": mode}):
+                    dispatch(private_update("/start"), self.members, client.send, bot)
+                    find = client.send.call_args.args[2][0][0]["callback_data"]
+                    dispatch(callback_update(find, 1), self.members, client.send, bot)
+                    dispatch(private_update(), self.members, client.send, bot)
+                _, text, keyboard = client.send.call_args.args
+                expected = mode == "live" and enabled
+                self.assertEqual("⭐ 4.6 · Google Maps · Fixture Maps Data" in text, expected)
+                self.assertEqual(keyboard[0][0]["url"] == exact, expected)
+        rating.assert_called_once()
+
 
 class StopPolling(Exception):
     pass
@@ -194,7 +422,7 @@ class TelegramPollingTests(SimpleTestCase):
         with patch("scout.telegram_worker.dispatch") as deliver, self.assertRaises(StopPolling):
             poll(self.client_api, {}, self.state)
         self.assertEqual([call.args for call in self.client_api.updates.call_args_list], [(101,), (102,)])
-        deliver.assert_called_once_with(second, {}, self.client_api.send)
+        deliver.assert_called_once_with(second, {}, self.client_api.send, ANY)
 
     def test_idle_cursor_accepts_a_new_lower_update_id(self):
         self.cursor.write_text(json.dumps({"next": 250, "at": 100}))
@@ -204,7 +432,7 @@ class TelegramPollingTests(SimpleTestCase):
                 patch("scout.telegram_worker.dispatch") as deliver, self.assertRaises(StopPolling):
             poll(self.client_api, {}, self.state)
         self.assertEqual([call.args for call in self.client_api.updates.call_args_list], [(None,), (101,)])
-        deliver.assert_called_once_with(update, {}, self.client_api.send)
+        deliver.assert_called_once_with(update, {}, self.client_api.send, ANY)
 
     def test_invalid_cursor_stops_before_polling(self):
         for raw in ("truncated", "[]", '{"next":true,"at":123}', '{"next":1,"at":"oops"}',

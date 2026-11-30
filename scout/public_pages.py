@@ -20,6 +20,7 @@ import research
 DENIED = {"PLATFORM_BLOCKED", "RATE_LIMITED", "NEED_LOGIN", "BUSY"}
 MAX_OUTPUT = 160_000
 PAGE_TEXT = 8500
+PROFILE_HOSTS = {"facebook.com": "Facebook", "instagram.com": "Instagram"}
 
 
 class ReachDenied(PermissionError):
@@ -41,6 +42,16 @@ def page_url(raw):
     except ValueError:
         return ""
     return urlunsplit(("https", host, parts.path or "/", urlencode(sorted(query)), ""))
+
+
+def social_profile(raw):
+    parts = urlsplit(page_url(raw))
+    host = (parts.hostname or "").removeprefix("www.")
+    path = parts.path.strip("/")
+    if (host in PROFILE_HOSTS and not parts.query and re.fullmatch(r"/[A-Za-z0-9_.-]{2,80}/?", parts.path)
+            and path.lower() not in {"share", "sharer.php", "profile.php", "login", "accounts", "explore", "privacy"}):
+        return PROFILE_HOSTS[host], f"https://www.{host}/{path}"
+    return None
 
 
 def _public_addresses(host, port):
@@ -67,16 +78,20 @@ class _Page(HTMLParser):
     hidden = {"head", "script", "style", "template", "noscript", "svg"}
     blocks = {"p", "div", "section", "li", "h1", "h2", "h3", "h4", "tr", "br", "footer", "header", "td"}
 
-    def __init__(self):
+    def __init__(self, *, include_profiles=False):
         super().__init__()
         self.skipped = []
         self.parts = []
+        self.include_profiles = include_profiles
 
     def handle_starttag(self, tag, attrs):
         if tag in self.hidden:
             self.skipped.append(tag)
         if tag in self.blocks and not self.skipped:
             self.parts.append("\n")
+        if tag == "a" and self.include_profiles and not self.skipped:
+            if profile := social_profile(dict(attrs).get("href")):
+                self.parts.append(f"\n{profile[0]}: {profile[1]}\n")
 
     def handle_endtag(self, tag):
         if self.skipped and self.skipped[-1] == tag:
@@ -107,7 +122,7 @@ def _direct(url):
                 return ""
             body = response.read(256_000).decode(response.headers.get_content_charset() or "utf-8", "replace")
         if kind != "text/plain":
-            page = _Page()
+            page = _Page(include_profiles=True)
             page.feed(body)
             body = "".join(page.parts)
         return _text(body)
@@ -199,12 +214,17 @@ def searx(query, deadline, *, images=False):
 
 
 def read(url, deadline):
+    def link_text(match):
+        label, target = match.groups()
+        profile = social_profile(target)
+        return f"{label}\n{profile[0]}: {profile[1]}\n" if profile else label
+
     for item in _reach("read", url, deadline):
         body = item.get("text")
         if (page_url(item.get("url")) == url and isinstance(body, str)
                 and "Warning: This page maybe not yet fully loaded" not in body and len(body) >= 100):
             body = re.sub(r"!\[[^\]\n]*\]\([^\n)]*\)", "", body)
-            body = re.sub(r"\[([^\]\n]+)\]\(https?://[^\n)]*\)", r"\1", body)
+            body = re.sub(r"\[([^\]\n]+)\]\((https?://[^\n)]*)\)", link_text, body)
             return _text(body)
     return _invoke([sys.executable, "-m", "scout.public_pages", url], deadline).decode("utf-8", "replace")
 

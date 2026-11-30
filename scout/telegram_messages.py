@@ -3,7 +3,8 @@ import re
 import unicodedata
 
 import research
-from .onboarding import EMPTY, GROUPS, INFO, UNREADABLE_MAP
+from .onboarding import EMPTY, FULL, GROUPS, INFO, UNREADABLE_MAP
+from .public_pages import page_url, social_profile
 
 HELP = (
     "Send a venue name in Khmer or English, or a full Google Maps link. "
@@ -15,6 +16,11 @@ HELP = (
 
 LINK = re.compile(r"(?i)(?:\b[a-z][a-z\d+.-]*://|\bwww\.)[^\s<>]+|"
                   r"(?<![@\w.])(?:[a-z0-9-]+\.)+(?:[a-z]{2,63})(?:/[^\s<>]*)?\b")
+CLOCK = r"(?:(?:[01]?\d|2[0-3])[:h][0-5]\d(?:\s*[ap]\.?m\.?)?|(?:0?[1-9]|1[0-2])\s*[ap]\.?m\.?|noon|midnight)"
+OPEN_WINDOW = re.compile(rf"(?<!\d){CLOCK}\s*(?:[–—-]|\bto\b|ដល់)\s*(?:{CLOCK}|24:00)(?!\d)|\b24\s*(?:hours|/\s*7)\b",
+                         re.I)
+KHMER_DIGITS = str.maketrans("០១២៣៤៥៦៧៨៩", "0123456789")
+SOURCED = {"official", "reported", "public"}
 
 
 def plain(value, limit=210):
@@ -54,7 +60,7 @@ def display_venue(venue, selection):
         for key in GROUPS[group][1]:
             label = research.FIELDS[key]
             matches = [field for field in venue["fields"] if field["label"] == label
-                       and field["status"] in {"official", "reported", "public"} and plain(field["value"])]
+                       and field["status"] in SOURCED and plain(field["value"])]
             cap = 4 if selection.detailed else 1
             rows.extend({**field, "value": plain(field["value"]), "sourceUrl": ""} for field in matches[:cap])
     contacts = []
@@ -77,6 +83,68 @@ def venue_reply(venue, mode):
     if mode == "demo":
         heading.append("Demo record")
     return "\n".join([*heading, *details])[:1980]
+
+
+def compact_venue(venue, locality, mode, rating=None, selection=FULL):
+    name = plain(venue["name"], 110)
+    locality = plain(locality, 60)
+    heading = f"☕ {name}"
+    if locality and not (" " + research._norm(name)).endswith(" " + research._norm(locality)):
+        heading += f" · {locality}"
+    lines = [heading]
+    if mode == "demo":
+        lines.append("Demo record")
+    if "address" in selection.fields and (address := plain(venue["address"])):
+        lines.append(f"📍 {address}")
+    category = plain(venue.get("category") or "", 70)
+    if category and category.casefold() != "venue":
+        lines.append(category)
+    if "hours" in selection.fields:
+        for field in venue["fields"]:
+            if field["label"] != research.FIELDS["regular_hours"] or field["status"] != "official":
+                continue
+            hours = plain(field["value"], 160)
+            if OPEN_WINDOW.search(hours.translate(KHMER_DIGITS)):
+                lines.append(f"Walk-in · {hours}")
+                break
+    value = (rating or {}).get("rating")
+    if type(value) in (int, float) and 1 <= value <= 5:
+        providers = [plain(source["name"], 100) for source in rating.get("attributions", [])]
+        if all(providers):
+            lines.extend(("", f"⭐ {value:g} · Google Maps" + (f" · {', '.join(providers)}" if providers else "")))
+    return "\n".join(lines)
+
+
+def detail_reply(venue, section, selection=FULL):
+    name = plain(venue["name"], 110)
+    if section == "contacts":
+        if "contact" not in selection.fields:
+            return "No verified business contacts.", []
+        cap = 6 if selection.detailed else 2
+        phones = dict.fromkeys(f"{plain(row['role'])} · {plain(row['value'])}"
+                              for row in venue["contacts"] if row["channel"] == "Business phone")
+        social = []
+        for row in venue.get("socialProfiles", ()):
+            if profile := social_profile(row.get("url")):
+                button = {"text": profile[0], "url": profile[1]}
+                if button not in social:
+                    social.append(button)
+        if phones or social:
+            return "\n".join([f"Contacts · {name}", *list(phones)[:cap]]), [social] if social else []
+        return "No verified business contacts.", []
+    if section == "menu":
+        if "menu" not in selection.fields:
+            return "No verified menu found.", []
+        labels = {research.FIELDS[field] for field in GROUPS["menu"][1]}
+        fields = [field for field in venue["fields"] if field["label"] in labels
+                  and field["status"] in SOURCED and plain(field["value"])]
+        if fields:
+            lines = list(dict.fromkeys(plain(field["value"], 190) for field in fields))
+            source = next((url for field in fields if (url := page_url(field.get("sourceUrl")))), "")
+            return "\n".join([f"Menu · {name}", *lines[:4 if selection.detailed else 2]]), (
+                [[{"text": "Menu source", "url": source}]] if source else [])
+        return "No verified menu found.", []
+    raise ValueError("Unknown venue detail section.")
 
 
 def format_result(result, locality="Phnom Penh", selection=INFO):

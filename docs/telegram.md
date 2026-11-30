@@ -1,11 +1,20 @@
 # Merchant Scout on Telegram
 
-With the optional PostgreSQL catalog enabled, send `/start` for the search,
-information-only, image-only, Custom, and batches buttons. See [catalog setup](../CATALOG.md) for verified
-branch choices, CSV briefs, and photo delivery. The original text workflow
-described here also works without the catalog.
+Open the private bot and tap **Start**, then **🔎 Find a venue**. Type a venue
+name in Khmer or English, or paste a full Google Maps link. For a batch, put one
+venue on each line. Choose an address if the bot finds several branches.
 
-Approved teammates can send a venue name or full Google Maps link in a private chat. Telegram reads public pages for confirmed details and keeps evidence out of the reply. Teammates can open the web workspace for its existing CSV/JSON exports or eligible opt-in Places previews.
+The default **Full** search returns a compact venue card with Google Maps and
+**More** buttons. Open **More** for **Contacts** or **Menu**. Use **Research modes**
+on the input screen for **Information only**, **Image only**, or **Custom**.
+**Browse batches** appears there when the optional PostgreSQL catalog is enabled.
+Back and Cancel return to the previous step or clear the search. If a button
+expires, tap the fresh **Find a venue** button.
+
+Full sends up to three eligible photos ahead of the result card when available.
+Each photo carries its credit and a link to the source and permissions.
+Teammates can open the web workspace for CSV/JSON exports and opt-in Places
+photo previews. [Catalog setup and photo approvals](../CATALOG.md)
 
 ## Preview one reply locally
 
@@ -18,6 +27,8 @@ env -u KAPPY_SEARCH_URL -u KAPPY_AGENT_REACH_BIN KAPPY_STATE_DIR="$(mktemp -d)" 
 
 The preview returns a demo match for WILD Phnom Penh at 13Y St 830, BKK1, Phnom Penh. It shows opening and kitchen hours separately and labels the business phone **Reservations**. The preview exercises parsing and reply formatting with offline fixtures.
 
+## Existing command shortcuts
+
 | Chat input | Behavior |
 | --- | --- |
 | `/start` or `/help` | Show instructions for the approved member. |
@@ -25,10 +36,17 @@ The preview returns a demo match for WILD Phnom Penh at 13Y St 830, BKK1, Phnom 
 | `/info` and `/images` | Request text details or photos alone. |
 | `/custom` | Select address, hours, menu and prices, business contact, images or amenities. Review the selection, choose Concise or Detailed, then tap Run or Cancel. |
 | `/cancel` | Clear the active selection and its buttons. |
-| `WILD Phnom Penh` or `/research WILD Phnom Penh` | Research the venue in Phnom Penh, the default locality. Khmer text and full Maps URLs also work. |
-| One venue per line | Research a batch within the shared intake limit. |
+| `/research WILD Phnom Penh` | Research the venue in Phnom Penh, the default locality. Khmer text, full Maps URLs and newline batches also work. |
 | `/near Siem Reap` followed by a newline and one or more venues | Use that locality for the whole request. |
-| `WAT Chocolate` | In demo mode, returns both branches. Copy one offered command to research its exact address. |
+
+## Optional Google Maps rating
+
+Set `KAPPY_TELEGRAM_GOOGLE_RATINGS=1` in the private worker configuration only
+when the Places API Enterprise lookup is approved and capped. Use the existing
+Places API key, Terms URL and Privacy URL. The worker requests a rating only
+for a live exact-branch result and shares the web Places request limits. The
+rating is displayed with Google Maps attribution and excluded from exports and
+stored history. [Places field billing](https://developers.google.com/maps/documentation/places/web-service/text-search#fieldmask) · [Attribution](https://developers.google.com/maps/documentation/places/web-service/policies)
 
 ## Worker and access
 
@@ -60,6 +78,6 @@ The default request budget is 55 seconds per venue. `KAPPY_ONBOARDING_SECONDS` a
 
    In staging, look for `Starting Telegram polling in demo mode.` The worker checks that the database is readable and at least one mapped member is active and approved before contacting Telegram.
 
-   Have the mapped member send `/research WILD Phnom Penh` in the bot’s private chat. Check the demo label, exact branch and reservations label. Stop with Ctrl-C. On a Telegram rate limit, denial, connection failure or polling conflict, the worker stops. Resolve the cause before restarting. A dedicated polling bot must have no existing webhook. [Telegram polling and webhooks](https://core.telegram.org/bots/api#getupdates)
+   Have the mapped member open the private chat, tap **Start** then **Find a venue**, and enter *WILD Phnom Penh*. Check the exact branch, then open **More → Contacts** for Reservations. Stop with Ctrl-C. On a Telegram rate limit, denial, connection failure or polling conflict, the worker stops. Resolve the cause before restarting. A dedicated polling bot must have no existing webhook. [Telegram polling and webhooks](https://core.telegram.org/bots/api#getupdates)
 
 Live Telegram delivery and live Gemini output require authorized staging verification. The local `--poll` integration test exercises the real command, cursor, approval check, demo research and reply serialization with Telegram HTTP responses simulated.

@@ -23,6 +23,7 @@ PIN = re.compile(r"(?<![\d.])(-?\d{1,2}\.\d{5,})\s*,\s*(-?\d{1,3}\.\d{5,})(?![\d
 SHARED = re.compile(r"(?:\ball (?:our )?(?:locations|branches|stores)\b|"
                     r"\b(?:menu|prices) (?:is |are )?available at every (?:location|branch|store)\b)", re.I)
 MAP_PIN = re.compile(r"!3d(-?\d{1,2}\.\d+)!4d(-?\d{1,3}\.\d+)")
+SOCIAL_LINE = re.compile(r"^(?:Facebook|Instagram):[ \t]+(https://\S+)[ \t]*$", re.I | re.M)
 
 
 @dataclass(frozen=True)
@@ -89,6 +90,26 @@ def _source(item, docs):
     if isinstance(identifier, str) and re.fullmatch(r"[1-9][0-9]?", identifier):
         identifier = int(identifier)
     return docs.get(identifier) if type(identifier) is int else None
+
+
+def _business_profiles(venue, group):
+    venue_key = "".join(research._norm(venue["name"]).split())
+    if len(venue_key) < 4:
+        return []
+    profiles = {}
+    official = research._official_domains() - {"kappy-app.com"}
+    for source in group["pages"]:
+        if research._trusted_domain(source["url"]) not in official:
+            continue
+        for match in SOCIAL_LINE.finditer(source["snippet"]):
+            profile = public_pages.social_profile(match[1])
+            if not profile or not _branch_blocks(source["snippet"], venue["name"], group["address"], group["pin"], match[0]):
+                continue
+            label, url = profile
+            handle = "".join(research._norm(urlsplit(url).path).split())
+            if handle in {venue_key, venue_key + "phnompenh", venue_key + "cambodia"}:
+                profiles.setdefault(label, {"label": label, "url": url, "sourceUrl": source["url"]})
+    return list(profiles.values())
 
 
 def _evidence_groups(model, docs, query, locality, selection, map_pin):
@@ -197,11 +218,14 @@ def _evidence_groups(model, docs, query, locality, selection, map_pin):
             # Retain the checked values and citations internally. Telegram selects display fields separately.
             venue["branchPin"] = group["pin"]
             venue["branchAddress"] = venue["address"]
+            if "contact" in selection.fields:
+                venue["socialProfiles"] = _business_profiles(venue, group)
             if len({research._norm(address) for address in group["addresses"]}) > 1:
                 if physical := NUMBERED_ADDRESS.search(venue["address"]):
                     venue["address"] = f"{physical[0]}, {locality}"
                 elif group["pin"]:
                     venue["address"] = f"{group['pin'][0]}, {group['pin'][1]} · {locality}"
+                venue["mapsUrl"] = research._map_url(f"{venue['name']}, {venue['address']}")
             venues.append(venue)
     return venues
 
@@ -213,7 +237,7 @@ def _complete(venue, selection):
     if "menu" in selection.fields and not all(research.FIELDS[key] in labels for key in GROUPS["menu"][1]):
         return False
     return all(
-        bool(venue["contacts"]) if group == "contact"
+        bool(venue["contacts"] or venue.get("socialProfiles")) if group == "contact"
         else any(research.FIELDS[key] in labels for key in GROUPS[group][1])
         for group in selection.fields if group not in {"address", "images"}
     )

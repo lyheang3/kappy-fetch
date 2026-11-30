@@ -1,5 +1,33 @@
 # Merchant Scout release checkpoints
 
+## Telegram button-first redesign — 2026-11-30, Phnom Penh
+
+Local branch `kappy/telegram-button-redesign` starts from `8b827f9`. The polling
+worker subscribes to callbacks with either database setup. Find a venue opens
+the text prompt. The card follows eligible media and keeps contacts and menu
+details under More. Existing command shortcuts and explicit Full CSV exports
+still work. The rating lookup is off by default and uses the shared Places
+request limits when enabled. See the [Telegram guide](docs/telegram.md).
+
+| Command | Result |
+| --- | --- |
+| `env -i PATH="$PATH" HOME="$HOME" TMPDIR=/private/tmp .venv/bin/python -m unittest discover -s tests -q` | 80/80. The canonical macOS temporary path satisfies the existing deploy preflight test. |
+| `env -i PATH="$PATH" HOME="$HOME" KAPPY_STATE_DIR="$(mktemp -d)" .venv/bin/python manage.py test scout -v 1` | 37/37 with SQLite. |
+| `bash /private/tmp/kappy-telegram-pg-test.sh` | 60/60 with `manage.py test catalog scout -v 1` and disposable SQLite plus PostgreSQL 16.16 over a private Unix socket. The temporary server stopped after the suite. |
+| `env -i PATH="$PATH" HOME="$HOME" .venv/bin/python tests/run_pilot_browser.py` | Pinned Chromium passed the authenticated workspace, accessibility, mobile layouts, PWA, mock photos, restart and restore checks. |
+| `python3 scripts/handoff_preflight.py` and `python3 .agents/skills/kappy-venue-research/scripts/check_batch.py --self-test` | All 12 workbook keys match. Evidence fixtures passed 10/10. |
+| `.venv/bin/python manage.py makemigrations --check --dry-run` with disposable state, `.venv/bin/python -m pip check`, and `git diff --check` | No migration changes, broken requirements, or whitespace errors. |
+
+The simulated Telegram transport exercised eight callbacks, including a
+copied result button, and confirmed the More keyboard worked after a two-photo
+album. Additional fixtures covered expiry, cancellation, access revocation,
+one or three photos, no photos, attachment rejection, ratings, and distinct
+branches. Synthetic Street 163 evidence merges Q Specialty Coffee aliases
+into one address. The offline preview compares the previous formatter with the
+new card at the same width. The original screenshot is still needed for visual
+comparison. Live Telegram, live rating and venue evidence were outside this run.
+The next gate is an approved staging smoke test after review.
+
 ## Telegram onboarding research source update — 2026-11-30
 
 - Implemented in `/home/lyh/kappy/kappy-fetch`. `scout/public_pages.py` calls Agent Reach's public web CLI, falls back to direct public HTTPS reads and optionally uses SearXNG for discovery. `scout/onboarding.py` validates Gemini's proposed facts against actual pages, merges physical-address and pin aliases, and keeps service hours branch-specific. `research.py` and `scout/research_service.py` reuse the configured model, membership checks and limits. Live history still stores metadata only.

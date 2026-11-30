@@ -3,14 +3,15 @@ from io import BytesIO
 import os
 import ssl
 import time
+from types import SimpleNamespace
+import unicodedata
 from urllib.parse import unquote, urlencode, urlsplit
 
 import research
 from scout.onboarding import _contains, street_address
 from scout.public_pages import PublicHTTPSConnection, _Page, discover, page_url, searx
+from scout.research_service import limited
 from scout.telegram_messages import plain
-from .models import PhotoReference
-from .service import clean
 
 MAX_IMAGE = 4 * 1024 * 1024
 LICENSES = {"cc0", "cc-by-4.0", "owner-permission", "owner-preview"}
@@ -23,7 +24,10 @@ LINK_ONLY = {"google", "googleusercontent", "gstatic", "goo.gl", "facebook.com",
 
 
 def _attachment_url(value):
-    url = research._public_url(clean(value, 2048))
+    if not isinstance(value, str) or len(value.strip()) > 2048 or any(
+            unicodedata.category(char) in {"Cc", "Cs"} for char in value):
+        raise ValueError("Use a permitted public HTTPS photo source.")
+    url = research._public_url(value)
     parsed = urlsplit(url)
     host = (parsed.hostname or "").lower().rstrip(".")
     if (parsed.scheme != "https" or parsed.port not in (None, 443) or not host.isascii()
@@ -34,13 +38,21 @@ def _attachment_url(value):
     return url
 
 
-def add_photo_reference(branch, source, image, credit, permission, license_name):
+def _photo_links(source, image, permission, license_name):
     if license_name not in LICENSES:
         raise ValueError("Use cc0, cc-by-4.0, owner-permission or owner-preview with documented permission.")
     source, image = _attachment_url(source), _attachment_url(image)
     permission = _attachment_url(permission)
     if not license_name.startswith("owner-") and COMMONS_LICENSES.get(permission.rstrip("/")) != license_name:
         raise ValueError("Record the license's canonical URL.")
+    return source, image, permission
+
+
+def add_photo_reference(branch, source, image, credit, permission, license_name):
+    from .models import PhotoReference
+    from .service import clean
+
+    source, image, permission = _photo_links(source, image, permission, license_name)
     return PhotoReference.objects.update_or_create(branch=branch, image_url=image, defaults={
         "source_url": source, "credit": clean(credit, 200), "permission_url": permission, "license": license_name,
         "active": True,
@@ -102,8 +114,8 @@ def _metadata(info, name, marker):
     if (urlsplit(source_url).hostname != "commons.wikimedia.org"
             or urlsplit(image_url).hostname != "upload.wikimedia.org"):
         return None
-    return PhotoReference(source_url=source_url, image_url=image_url, credit=credit,
-                          permission_url=license_url, license=license_name)
+    return SimpleNamespace(pk=None, source_url=source_url, image_url=image_url, credit=credit,
+                           permission_url=license_url, license=license_name)
 
 
 def find_images(query, name):
@@ -141,6 +153,52 @@ def find_images(query, name):
         if isinstance(infos, list) and infos and (photo := _metadata(infos[0], name, marker)):
             return photo
     return None
+
+
+def result_photos(user, venue, branch=None):
+    """Load up to three approved branch photos without storing their bytes."""
+    if limited(f"catalog-images:{user.pk}", 8) or limited("catalog-images-global", 40, 3600):
+        return []
+    references = []
+    if branch is not None:
+        if branch.closed:
+            return []
+        references = list(branch.photo_refs.filter(active=True, branch__closed=False).order_by("pk")[:5])
+    if not references:
+        name = venue["name"]
+        address = venue.get("branchAddress") or venue.get("address", "")
+        if photo := find_images(f"{name}, {address}", name):
+            references = [photo]
+
+    prepared = []
+    for photo in references:
+        credit = plain(photo.credit, 200)
+        if not credit:
+            continue
+        try:
+            source, image, permission = _photo_links(photo.source_url, photo.image_url, photo.permission_url, photo.license)
+        except ValueError:
+            continue
+        if limited(f"catalog-photos:{user.pk}", 5) or limited("catalog-photos-global", 30, 3600):
+            break
+        try:
+            content = fetch_photo(image)
+        except ValueError:
+            continue
+        prepared.append((photo, {"content": content, "credit": credit, "license": photo.license,
+                                 "source_url": source, "permission_url": permission}))
+        if len(prepared) == 3:
+            break
+
+    if branch is not None:
+        if not type(branch).objects.filter(pk=branch.pk, closed=False).exists():
+            return []
+        # A reviewer can revoke or change a reference while its image downloads.
+        prepared = [(photo, result) for photo, result in prepared if not photo.pk or branch.photo_refs.filter(
+            pk=photo.pk, active=True, branch__closed=False, credit=photo.credit, license=photo.license,
+            image_url=photo.image_url, source_url=photo.source_url, permission_url=photo.permission_url,
+        ).exists()]
+    return [result for _, result in prepared]
 
 
 def fetch_photo(url):

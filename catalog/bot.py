@@ -1,27 +1,48 @@
 from collections import OrderedDict
+from dataclasses import dataclass
+from html import escape
 import re
 import secrets
 import time
-from urllib.parse import parse_qs, urlsplit
+from urllib.parse import parse_qs, urlencode, urlsplit
 
+from django.apps import apps
+from django.conf import settings
 from django.db import DatabaseError
 from django.db.models import Exists, OuterRef
 
+import google_photos
 import research
 from scout.models import Access
 from scout.research_service import limited, run_research
 from scout.onboarding import EMPTY, FULL, GROUPS, IMAGES, INFO, Selection, street_address
-from scout.telegram_messages import HELP, display_venue, format_result, plain, venue_reply
+from scout.telegram_messages import compact_venue, detail_reply, display_venue, format_result, parse_message, plain, venue_reply
 from scout.telegram_transport import TelegramError
-from server import RequestProblem
+from server import RequestProblem, _validate_request
 from .export import brief_csv
-from .images import fetch_photo, find_images
-from .models import Branch, ImportBatch, Lead, PhotoReference
-from .service import PLACE_ID, address_key, clean, key, name_key, search
+from .images import fetch_photo, find_images, result_photos
+
+if apps.is_installed("catalog"):
+    from .models import Branch, ImportBatch, Lead, PhotoReference
+    from .service import PLACE_ID, address_key, clean, key, name_key, search
 
 TTL = 15 * 60
-PROMPT = "Send a venue name or full Google Maps link."
+PROMPT = "Type a venue name or paste a Google Maps link."
 NO_PHOTO = "I couldn’t confirm a photo for this branch."
+FIND = ("🔎 Find a venue", "find", ())
+BACK = ("Back", "home", ())
+CANCEL = ("Cancel", "cancel", ())
+EXPIRED = "That button expired."
+
+
+@dataclass
+class ResultCard:
+    venue: dict
+    selection: Selection
+    maps_url: str
+    photo_source: str = ""
+    message_id: int | None = None
+    detail_id: int | None = None
 
 
 class CatalogChat:
@@ -52,17 +73,56 @@ class CatalogChat:
     def _buttons(self, owner, options):
         keyboard = []
         for label, action, data in options:
+            if action == "url":
+                keyboard.append([{"text": label, "url": data}])
+                continue
             token = secrets.token_urlsafe(16)
             self._remember(self.choices, token, owner, action, data, 256)
             keyboard.append([{"text": label[:80], "callback_data": "v:" + token}])
         return keyboard
+
+    def _discard_choices(self, owner, group=None):
+        for token in [token for token, (_, member, _, data) in self.choices.items()
+                      if member == owner and (group is None or any(item is group for item in data))]:
+            self.choices.pop(token)
+
+    def _reset(self, owner):
+        self._take(self.prompts, owner[1], owner)
+        self.custom.pop(owner, None)
+        self._discard_choices(owner)
+
+    def _home(self, send, message="KAPPY Merchant Scout"):
+        send(message, [FIND])
+
+    def _modes(self, send):
+        options = [(label, "prompt", (mode, "", True)) for label, mode in (
+            ("Full", FULL), ("Information only", INFO), ("Image only", IMAGES),
+        )]
+        options.append(("Custom", "custom", ()))
+        if settings.CATALOG_ENABLED:
+            options.append(("Browse batches", "batches", (True,)))
+        send("Choose a research mode.", [*options, ("Back", "find", ()), CANCEL])
 
     def handle(self, user, chat_id, generation, text, callback=None):
         owner = (user.pk, chat_id, generation)
 
         def send(message, options=()):
             if self.active(user, generation):
-                self.client.send(chat_id, message, self._buttons(owner, options) if options else None)
+                return self.client.send(chat_id, message, self._buttons(owner, options) if options else None)
+
+        def send_media(photos):
+            if self.active(user, generation):
+                if len(photos) == 1:
+                    content, caption = photos[0]
+                    self.client.attach(chat_id, "photo", content, caption, parse_mode="HTML")
+                elif photos:
+                    self.client.album(chat_id, photos)
+                if photos:
+                    time.sleep(1)  # Give Telegram space before sending the result keyboard.
+
+        def edit_keyboard(message_id, options=()):
+            if self.active(user, generation):
+                self.client.edit_keyboard(chat_id, message_id, self._buttons(owner, options))
 
         def attach(kind, content, caption="", keyboard=None):
             if self.active(user, generation):
@@ -83,18 +143,34 @@ class CatalogChat:
                     current = self.custom.get(owner)
                     if not current or current[0] <= time.monotonic() or current[2] != data[0]:
                         action = ""
-                self.client.answer(callback_id, "" if action else "Selection expired. Send /start to try again.")
-                if action == "prompt":
-                    self._prompt(owner, *data, send)
-                elif action == "custom":
-                    self._take(self.prompts, chat_id, owner)
-                    self._custom(owner, Selection(()), send)
+                self.client.answer(callback_id, "" if action else EXPIRED)
+                if action and not self.active(user, generation):
+                    return True
+                if not action:
+                    self._home(send, EXPIRED)
+                elif action in ("home", "cancel", "find", "modes", "prompt", "custom", "batches"):
+                    self._reset(owner)
+                    if action == "home":
+                        self._home(send)
+                    elif action == "cancel":
+                        self._home(send, "Search cancelled.")
+                    elif action == "find":
+                        self._prompt(owner, FULL, "", send, compact=True)
+                    elif action == "modes":
+                        self._modes(send)
+                    elif action == "prompt":
+                        mode, batch, *compact = data
+                        self._prompt(owner, mode, batch, send, compact=bool(compact and compact[0]))
+                    elif action == "custom":
+                        self._custom(owner, Selection(()), send)
+                    elif settings.CATALOG_ENABLED:
+                        self._batches(send, compact=bool(data))
                 elif action == "custom-choice":
                     _, choice = data
                     selection = current[3]
                     if choice == "cancel":
                         self.custom.pop(owner, None)
-                        send("Custom research cancelled.")
+                        self._home(send, "Custom research cancelled.")
                     elif choice == "run" and selection.fields:
                         self.custom.pop(owner, None)
                         self._prompt(owner, selection, "", send)
@@ -103,18 +179,24 @@ class CatalogChat:
                     elif choice in GROUPS:
                         fields = set(selection.fields) ^ {choice}
                         self._custom(owner, Selection(tuple(key for key in GROUPS if key in fields), selection.detailed), send)
-                elif action == "batches":
-                    self._batches(send)
                 elif action == "branch":
-                    self._branch(user, *data, send, attach)
+                    branch_id, selection, *compact = data
+                    if compact:
+                        self._discard_choices(owner, compact[0])
+                    self._branch(user, branch_id, selection, send, attach, send_media if compact else None)
                 elif action == "web":
-                    query, selection = data
-                    if selection.fields == IMAGES.fields:
+                    query, selection, *compact = data
+                    if compact:
+                        self._discard_choices(owner, compact[1])
+                        self._compact_research(user, [query], selection, None, send, send_media, compact[0])
+                    elif selection.fields == IMAGES.fields:
                         _, hint = research.parse_input(query)
                         self._images(user, hint, None, send, attach)
                     else:
                         self._research(user, query, None, selection, send, attach)
-                elif action == "photo":
+                elif action.startswith("card-"):
+                    self._card_action(owner, action, data[0], callback, send, edit_keyboard)
+                elif action == "photo" and settings.CATALOG_ENABLED:
                     photo = PhotoReference.objects.filter(pk=data[0], active=True, branch__closed=False).first()
                     if photo:
                         self._photo(user, photo, send, attach)
@@ -125,48 +207,59 @@ class CatalogChat:
             parts = text.strip().split(maxsplit=1)
             command = parts[0] if parts else ""
             if command in {"/start", "/help", "/search", "/info", "/images", "/maps", "/batches", "/custom", "/cancel"}:
-                self._take(self.prompts, chat_id, owner)
-                self.custom.pop(owner, None)
-                for token in [token for token, entry in self.choices.items() if entry[1] == owner]:
-                    self.choices.pop(token)
+                self._reset(owner)
                 if command in {"/start", "/help"}:
-                    send(HELP + "\n\nUse /search for Full, /info for Information only, /images for Image only, "
-                         "or /custom to choose fields.",
-                         [("Search venues · Full", "prompt", (FULL, "")), ("Information only", "prompt", (INFO, "")),
-                          ("Image only", "prompt", (IMAGES, "")), ("Custom", "custom", ()),
-                          ("Browse batches", "batches", ())])
+                    self._home(send)
                 elif command == "/batches":
-                    self._batches(send)
+                    if settings.CATALOG_ENABLED:
+                        self._batches(send)
+                    else:
+                        self._home(send, "No reviewed batches are available.")
                 elif command == "/custom":
                     self._custom(owner, Selection(()), send)
                 elif command == "/cancel":
-                    send("Research selection cleared.")
+                    self._home(send, "Research selection cleared.")
                 else:
                     mode = {"/images": IMAGES, "/info": INFO}.get(command, FULL)
                     if len(parts) == 1:
                         self._prompt(owner, mode, "", send)
                     else:
-                        self._query(user, parts[1], mode, "", send)
+                        self._query(user, parts[1], mode, "", send, attach=attach, send_media=send_media)
                 return True
             if not command.startswith("/"):
                 pending = self.prompts.get(chat_id)
                 mode, data = self._take(self.prompts, chat_id, owner)
                 if mode:
-                    self._query(user, text, mode, data[0], send)
+                    self._reset(owner)
+                    batch, compact = data
+                    if compact:
+                        inputs, locality = parse_message(text)
+                        if batch and len(inputs) > 1:
+                            self._prompt(owner, mode, batch, send, compact=True)
+                            return True
+                        if len(inputs) > 1:
+                            self._compact_research(user, inputs, mode, None, send, send_media, locality)
+                        else:
+                            self._query(user, inputs[0], mode, batch, send, attach=attach, send_media=send_media,
+                                        compact=True)
+                    else:
+                        self._query(user, text, mode, batch, send, attach=attach, send_media=send_media)
                     return True
                 if pending and pending[1] == owner:
-                    send("Selection expired. Send /start to try again.")
+                    self._home(send, EXPIRED)
                     return True
                 if (draft := self.custom.get(owner)) and draft[0] > time.monotonic():
                     send("Tap Run to apply your custom selection.")
                     return True
+                self._home(send, "Tap Find a venue to start.")
+                return True
             return False
         except RequestProblem as exc:
-            send(exc.message)
+            self._home(send, exc.message)
         except DatabaseError:
-            send("The catalog is unavailable. You can still use /research with a name or full Maps link.")
+            self._home(send, "The catalog is unavailable. Try again shortly.")
         except (ValueError, research.ProviderError):
-            send("Could not complete this catalog request. Check the name, full Maps link or filters, then try again.")
+            self._home(send, "Check the venue name or Maps link, then try again.")
         return True
 
     def _custom(self, owner, selection, send):
@@ -180,20 +273,29 @@ class CatalogChat:
         options.extend((name, "custom-choice", (revision, name.lower())) for name in ("Concise", "Detailed"))
         if selection.fields:
             options.append(("Run", "custom-choice", (revision, "run")))
-        options.append(("Cancel", "custom-choice", (revision, "cancel")))
+        options.extend([("Back", "modes", ()), ("Cancel", "custom-choice", (revision, "cancel"))])
         send(f"Custom research\n{labels}\n{detail}", options)
 
-    def _prompt(self, owner, mode, batch, send):
-        self._remember(self.prompts, owner[1], owner, mode, (batch,), 128)
-        send(f"Batch: {batch}\n{PROMPT}" if batch else PROMPT)
+    def _prompt(self, owner, mode, batch, send, *, compact=False):
+        self._remember(self.prompts, owner[1], owner, mode, (batch, compact), 128)
+        options = [("Research modes", "modes", ()), BACK, CANCEL] if compact else [BACK, CANCEL]
+        send(f"Batch: {batch}\n{PROMPT}" if batch else PROMPT, options)
 
-    def _batches(self, send):
+    def _batches(self, send, *, compact=False):
         verified = Lead.objects.filter(batch=OuterRef("pk"), review="verified", branch__closed=False)
         batches = list(ImportBatch.objects.filter(Exists(verified)).order_by("-acquired_on", "key")[:8])
-        send("Choose a batch, then search by name." if batches else "No reviewed batches yet. Use /search to search the web.",
-             [(f"{item.district} · {item.key}", "prompt", (FULL, item.key)) for item in batches])
+        send("Choose a batch, then search by name." if batches else "No reviewed batches yet.",
+             [(f"{item.district} · {item.key}", "prompt", (FULL, item.key, compact)) for item in batches]
+             + [BACK, CANCEL])
 
-    def _query(self, user, value, mode, batch, send):
+    def _query(self, user, value, mode, batch, send, *, attach=None, send_media=None, compact=False):
+        if not settings.CATALOG_ENABLED:
+            if compact or mode.fields == IMAGES.fields:
+                self._compact_research(user, [value], mode, None, send, send_media)
+            else:
+                for reply in format_result(run_research(user, [value], selection=mode), selection=mode):
+                    send(reply, [FIND])
+            return
         if limited(f"catalog-search:{user.pk}", 20):
             raise RequestProblem(429, "Catalog search limit reached. Try again shortly.")
         query, *filters = value.strip().split("|", 2)
@@ -224,27 +326,147 @@ class CatalogChat:
         if not candidates:
             if kind == "unsupported" or kind == "short" and not hint:
                 send("Send a venue name and street, or a full Maps link with a venue name.",
-                     [("Try again", "prompt", (mode, batch))])
+                     [("Try again", "prompt", (mode, batch, compact)), BACK, CANCEL])
                 return
             candidates = search(hint[:150], district=district, batch=batch)
-        actions = [(f"{plain(row.name, 42)} · {plain(row.address, 33)}",
-                    "branch", (row.pk, mode)) for row in candidates]
-        actions.append(("Search the web", "web", (query, mode)))
-        actions.extend([("Try again", "prompt", (mode, batch)), ("Paste Maps link", "prompt", (mode, batch))])
+        if compact and len(candidates) == 1:
+            self._branch(user, candidates[0].pk, mode, send, attach, send_media)
+            return
+        if compact and not candidates:
+            self._compact_research(user, [query], mode, None, send, send_media)
+            return
+        group = object()
+        actions = [(f"{plain(row.name, 36)} · {plain(row.address, 41)}",
+                    "branch", (row.pk, mode, group) if compact else (row.pk, mode)) for row in candidates]
+        actions.append(("Search public sources", "web", (query, mode, "Phnom Penh", group) if compact else (query, mode)))
+        actions.extend([("Try again", "prompt", (mode, batch, compact)), BACK, CANCEL])
         summary = ("Choose a venue by name and address." if len(candidates) > 1 else
                    "One verified catalog match." if candidates else "No verified catalog match in these filters.")
         send(summary + (f" Batch: {batch}." if batch else ""), actions)
 
-    def _branch(self, user, branch_id, mode, send, attach):
+    def _branch(self, user, branch_id, mode, send, attach, send_media=None):
         branch = Branch.objects.filter(pk=branch_id, closed=False).first()
         if not branch:
-            send("This branch is no longer available. Start a new search.")
+            self._home(send, "This branch is no longer available.")
             return
         query = f"{branch.name}, {branch.address}"
-        if mode.fields == IMAGES.fields:
+        if send_media is not None:
+            self._compact_research(user, [query], mode, branch, send, send_media)
+        elif mode.fields == IMAGES.fields:
             self._images(user, query, branch, send, attach)
         else:
             self._research(user, query, branch, mode, send, attach)
+
+    def _compact_research(self, user, inputs, requested, branch, send, send_media, locality="Phnom Penh"):
+        if requested.fields == IMAGES.fields:
+            inputs, _ = _validate_request({"inputs": inputs, "locality": locality}, research.MAX_BATCH)
+            for index, query in enumerate(inputs):
+                if index:
+                    time.sleep(1)
+                kind, hint = research.parse_input(query)
+                venue = {"name": branch.name if branch else hint.split(",", 1)[0],
+                         "address": branch.address if branch else hint}
+                found = kind != "unsupported" and self._photos(user, venue, branch, send_media)
+                send(f"Photos · {plain(venue['name'])}" if found else NO_PHOTO, [FIND])
+            return
+        selection = Selection(tuple(field for field in requested.fields if field != "amenities"), requested.detailed)
+        result = run_research(user, inputs, locality, selection=selection)
+        for index, row in enumerate(result["results"]):
+            if index:
+                time.sleep(1)
+            if row["status"] == "ambiguous":
+                group = object()
+                choices = [(f"{plain(item['name'], 35)} · {plain(item['address'], 42)}",
+                            "web", (item["query"], requested, locality, group)) for item in row["candidates"][:8]]
+                send("Several branches match. Choose an address.", [*choices, BACK, CANCEL])
+            elif row["status"] != "matched":
+                if branch and Branch.objects.filter(pk=branch.pk, closed=False).exists():
+                    venue = {"name": branch.name, "address": branch.address, "category": branch.category,
+                             "fields": [], "contacts": []}
+                    self._result_card(user, venue, locality, result["mode"], selection, branch, send, send_media)
+                else:
+                    self._home(send, format_result({**result, "results": [row]}, locality, selection)[0])
+            elif branch and not self._same_branch(branch, row["venue"]):
+                self._home(send, "Research matched a different branch. Try the exact Maps link.")
+            else:
+                self._result_card(user, row["venue"], locality, result["mode"], selection, branch, send, send_media)
+
+    @staticmethod
+    def _photos(user, venue, branch, send_media):
+        try:
+            photos = result_photos(user, venue, branch)
+            media = []
+            for photo in photos:
+                preview = photo["license"] == "owner-preview"
+                scope = " · Preview only" if preview else ""
+                label = "Permission" if photo["license"].startswith("owner-") else "License"
+                caption = (
+                    f'Photo by {escape(photo["credit"])}{scope} · Resized\n'
+                    f'<a href="{escape(photo["source_url"])}">Source</a> · '
+                    f'<a href="{escape(photo["permission_url"])}">{label}</a>'
+                )
+                media.append((photo["content"], caption))
+            if media:
+                send_media(media)
+            return {photo["source_url"] for photo in photos}
+        except (ValueError, DatabaseError, research.ProviderError, TelegramError) as exc:
+            if isinstance(exc, TelegramError) and exc.status in {401, 403, 409, 429}:
+                raise
+            return set()
+
+    def _result_card(self, user, venue, locality, mode, selection, branch, send, send_media):
+        address = venue["address"]
+        place_id = branch.place_id if branch else ""
+        maps_url = research._map_url(f"{venue['name']}, {address}")
+        if place_id:
+            maps_url += "&" + urlencode({"query_place_id": place_id})
+        rating = None
+        if (mode == "live" and google_photos.rating_enabled()
+                and not limited(f"photos:{user.pk}", 5) and not limited("photos-global", 20, 3600)):
+            rating = google_photos.rating_for_branch(venue["name"], venue.get("branchAddress") or address, place_id)
+            if rating and rating["mapsUrl"]:
+                maps_url = rating["mapsUrl"]
+        last_sources = self._photos(user, venue, branch, send_media) if "images" in selection.fields else set()
+        photo_source = next((url for item in venue.get("photos", ())
+                             if (url := research._public_url(item.get("sourceUrl")))
+                             and url.startswith("https://") and url not in last_sources), "")
+        card = ResultCard(venue, selection, maps_url, photo_source)
+        card.message_id = send(compact_venue(venue, locality, mode, rating=rating, selection=selection),
+                               self._card_options(card))
+
+    @staticmethod
+    def _card_options(card, expanded=False):
+        options = [("📍 Google Maps", "url", card.maps_url)]
+        if expanded:
+            options += [("Contacts", "card-contacts", (card,)), ("Menu", "card-menu", (card,)),
+                        ("Back", "card-close", (card,))]
+        else:
+            options.append(("More", "card-open", (card,)))
+        options.append(FIND)
+        if card.photo_source:
+            options.append(("Photo source", "url", card.photo_source))
+        return options
+
+    def _card_action(self, owner, action, card, callback, send, edit_keyboard):
+        expected = card.detail_id if action == "card-back" else card.message_id
+        if not expected or callback["message"].get("message_id") != expected:
+            self._home(send, EXPIRED)
+            return
+        self._discard_choices(owner, card)
+        try:
+            if action in ("card-contacts", "card-menu"):
+                message, keyboard = detail_reply(card.venue, action.removeprefix("card-"), card.selection)
+                edit_keyboard(card.message_id, [("📍 Google Maps", "url", card.maps_url)])
+                detail_links = [(button["text"], "url", button["url"]) for row in keyboard for button in row]
+                card.detail_id = send(message, [*detail_links, ("Back", "card-back", (card,))])
+            else:
+                if action == "card-back":
+                    edit_keyboard(card.detail_id)
+                edit_keyboard(card.message_id, self._card_options(card, expanded=action != "card-close"))
+        except TelegramError as exc:
+            if exc.status != 400:
+                raise
+            self._home(send, EXPIRED)
 
     def _research(self, user, query, branch, requested, send, attach):
         result = run_research(user, [query], "Phnom Penh", selection=requested)

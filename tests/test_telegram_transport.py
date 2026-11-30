@@ -1,6 +1,8 @@
 import io
 import json
 import unittest
+from email import policy
+from email.parser import BytesParser
 from unittest.mock import patch
 from urllib.error import HTTPError, URLError
 
@@ -40,7 +42,7 @@ class TelegramTransportTests(unittest.TestCase):
 
     def test_reply_is_plain_protected_text_without_previews(self):
         self.response({"ok": True, "result": {"message_id": 2}})
-        self.client.send(123, "កាហ្វេ <caption> & https://public.example")
+        self.assertEqual(self.client.send(123, "កាហ្វេ <caption> & https://public.example"), 2)
         request = self.open.call_args.args[0]
         self.assertEqual(request.full_url, "https://api.telegram.org/bot" + TOKEN + "/sendMessage")
         self.assertEqual(json.loads(request.data), {
@@ -95,6 +97,7 @@ class TelegramTransportTests(unittest.TestCase):
             self.open.side_effect = HTTPError("https://example.test/" + TOKEN, code, TOKEN, {}, io.BytesIO())
             with self.assertRaisesRegex(TelegramError, hint) as caught:
                 self.client.updates(None)
+            self.assertEqual(caught.exception.status, code)
             self.assertNotIn(TOKEN, str(caught.exception))
             self.open.assert_called_once()
             self.open.reset_mock(side_effect=True)
@@ -103,6 +106,61 @@ class TelegramTransportTests(unittest.TestCase):
             self.client.updates(None)
         self.assertNotIn(TOKEN, str(caught.exception))
         self.open.assert_called_once()
+
+    def test_photo_group_upload_then_card_and_keyboard_edit(self):
+        captions = ['α · <a href="https://photos.example/a">Source</a>', 'β', 'γ']
+        photos = [(f"jpeg-{number}".encode(), caption) for number, caption in enumerate(captions, 1)]
+        self.response({"ok": True, "result": [{"message_id": n} for n in (1, 2, 3)]})
+        self.client.album(41, photos)
+        request = self.open.call_args.args[0]
+        self.assertTrue(request.full_url.endswith("/sendMediaGroup"))
+        mime = ("Content-Type: " + request.get_header("Content-type") + "\r\n\r\n").encode() + request.data
+        message = BytesParser(policy=policy.default).parsebytes(mime)
+        parts = {part.get_param("name", header="content-disposition"): part for part in message.iter_parts()}
+        self.assertEqual(set(parts), {"chat_id", "protect_content", "media", "photo1", "photo2", "photo3"})
+        self.assertEqual(json.loads(parts["chat_id"].get_payload(decode=True)), 41)
+        self.assertIs(json.loads(parts["protect_content"].get_payload(decode=True)), True)
+        media = json.loads(parts["media"].get_payload(decode=True))
+        for number, (contents, caption) in enumerate(photos, 1):
+            name = f"photo{number}"
+            self.assertEqual(media[number - 1], {
+                "type": "photo", "media": f"attach://{name}", "caption": caption, "parse_mode": "HTML",
+            })
+            self.assertEqual(parts[name].get_content_type(), "image/jpeg")
+            self.assertEqual(parts[name].get_payload(decode=True), contents)
+
+        self.response({"ok": True, "result": {"message_id": 4}})
+        keyboard = [[{"text": "More", "callback_data": "v:opaque"}]]
+        message_id = self.client.send(41, "Venue card", keyboard)
+        request = self.open.call_args.args[0]
+        self.assertTrue(request.full_url.endswith("/sendMessage"))
+        self.assertEqual(json.loads(request.data)["reply_markup"], {"inline_keyboard": keyboard})
+
+        self.response({"ok": True, "result": {"message_id": 4}})
+        choices = [[{"text": "Contacts", "callback_data": "v:new"}]]
+        self.client.edit_keyboard(41, message_id, choices)
+        request = self.open.call_args.args[0]
+        self.assertTrue(request.full_url.endswith("/editMessageReplyMarkup"))
+        self.assertEqual(json.loads(request.data), {
+            "chat_id": 41, "message_id": 4, "reply_markup": {"inline_keyboard": choices},
+        })
+
+    def test_single_photo_supports_caption_links(self):
+        self.response({"ok": True, "result": {"message_id": 1}})
+        self.client.attach(41, "photo", b"jpeg", '<a href="https://photos.example/a">Source</a>', parse_mode="HTML")
+        request = self.open.call_args.args[0]
+        self.assertTrue(request.full_url.endswith("/sendPhoto"))
+        self.assertIn(b'name="parse_mode"\r\n\r\nHTML\r\n', request.data)
+
+    def test_invalid_albums_and_keyboard_edit_never_send(self):
+        for photos in (None, [], [(b"jpeg", "caption")], [(b"jpeg", "caption")] * 4,
+                       [(b"jpeg", "caption"), (b"", "caption")], [(b"jpeg", "caption"), (b"jpeg", "\ud800")]):
+            with self.subTest(photos=photos), self.assertRaises(TelegramError):
+                self.client.album(41, photos)
+        for chat_id, message_id in ((True, 1), (-4, 1), (41, True), (41, 0)):
+            with self.assertRaises(TelegramError):
+                self.client.edit_keyboard(chat_id, message_id, [])
+        self.open.assert_not_called()
 
     def test_malformed_or_oversized_responses_do_not_become_updates(self):
         for raw in (b"?" + TOKEN.encode(), b" " * (1024 * 1024 + 1), b"[]",

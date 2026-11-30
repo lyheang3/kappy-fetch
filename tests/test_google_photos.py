@@ -34,6 +34,47 @@ class Photos(unittest.TestCase):
                 self.assertEqual(gp.photos_for_branch(NAME, ADDRESS)["status"], "disabled")
                 req.assert_not_called()
 
+    def test_rating_is_separately_opt_in_and_uses_only_exact_branch_fields(self):
+        rating_cfg = {**CFG, "KAPPY_GOOGLE_PHOTOS": "0", "KAPPY_TELEGRAM_GOOGLE_RATINGS": "1"}
+        maps = "https://www.google.com/maps/search/?api=1&query=WAT&query_place_id=DEMO_BRANCH_A"
+        branch = {**place(), "rating": 4.5, "googleMapsUri": maps,
+                  "attributions": [{"provider": "Example provider", "providerUri": "https://provider.example"}]}
+        with patch.dict(os.environ, CFG, clear=True), patch.object(gp, "_request") as req:
+            self.assertIsNone(gp.rating_for_branch(NAME, ADDRESS))
+            req.assert_not_called()
+        with patch.dict(os.environ, rating_cfg, clear=True), patch.object(
+            gp, "_request", return_value={"places": [place("DEMO_BRANCH_B", NAME, "207 St 360, Phnom Penh"), branch]},
+        ) as req:
+            self.assertFalse(gp.settings()["enabled"])
+            self.assertTrue(gp.rating_enabled())
+            rating = gp.rating_for_branch(NAME, ADDRESS)
+            self.assertEqual(rating, {"rating": 4.5, "mapsUrl": maps, "attributions": [
+                {"name": "Example provider", "url": "https://provider.example"},
+            ]})
+            req.assert_called_once()
+            self.assertEqual(req.call_args.args[3], gp.RATING_FIELDS)
+            self.assertNotIn("photos", req.call_args.args[3])
+            self.assertNotIn(KEY, json.dumps(rating))
+
+    def test_rating_omits_ambiguity_invalid_data_or_provider_errors(self):
+        rating_cfg = {**CFG, "KAPPY_TELEGRAM_GOOGLE_RATINGS": "1"}
+        rated = {**place(), "rating": 4.5}
+        with patch.dict(os.environ, rating_cfg, clear=True), patch.object(gp, "_request") as req:
+            self.assertIsNone(gp.rating_for_branch(NAME, "Phnom Penh"))
+            req.assert_not_called()
+            for places in ([rated, {**rated, "id": "OTHER_BRANCH"}], [{**rated, "rating": True}],
+                           [{**rated, "rating": float("nan")}], [{**rated, "rating": 0}],
+                           [{**rated, "attributions": [{"providerUri": "https://provider.example"}]}]):
+                req.return_value = {"places": places}
+                self.assertIsNone(gp.rating_for_branch(NAME, ADDRESS))
+            req.return_value = {"places": [rated, {**rated, "id": "OTHER_BRANCH"}]}
+            self.assertEqual(gp.rating_for_branch(NAME, ADDRESS, "DEMO_BRANCH_A")["rating"], 4.5)
+            self.assertIsNone(gp.rating_for_branch(NAME, ADDRESS, "WRONG_BRANCH"))
+            req.side_effect = gp.PlacesError("No rating available")
+            self.assertIsNone(gp.rating_for_branch(NAME, ADDRESS))
+        with patch.dict(os.environ, {**rating_cfg, "KAPPY_GOOGLE_PRIVACY_URL": ""}, clear=True):
+            self.assertFalse(gp.rating_enabled())
+
     def test_select_exact_branch_and_preserve_photo_attribution(self):
         wrong = place("DEMO_BRANCH_B", NAME, "207 Street 360, Phnom Penh, Cambodia")
         with patch.dict(os.environ,CFG,clear=True), patch.object(gp,"_request",side_effect=[{"places":[wrong,place()]},{"photoUri":MEDIA}]) as r:
