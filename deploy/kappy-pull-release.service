@@ -1,0 +1,11 @@
+[Unit]
+Description=Pull the exact passing KAPPY main release (local operator policy)
+
+[Service]
+Type=oneshot
+Environment=PATH=/usr/bin:/bin
+EnvironmentFile=-%h/.config/kappy-scout/deploy.env
+ExecStart=/usr/bin/python3 %h/.local/share/kappy-scout-cd/control/pull_release.py deploy
+TimeoutStartSec=12min
+UMask=0077
+NoNewPrivileges=true
