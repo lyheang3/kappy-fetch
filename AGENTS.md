@@ -8,6 +8,7 @@ Read `CODEX_KICKOFF.md`, `PROJECT_MEMORY.md`, and `CHECKPOINT.md` before changin
 - Keep the origin loopback-only. Do not expose the unauthenticated baseline, use an unauthenticated quick tunnel, change existing DNS/tunnel routes, port-forward a firewall, or publish to a hostname without an explicit user-approved destination and passed gates.
 - Choose boring, maintained components and pinned, reproducible dependencies. Use smallest reversible steps. Write tests for every permission boundary. Keep existing data safe, and use test-only accounts and databases. Avoid unsafe permission changes to get unstuck.
 - Keep `CHECKPOINT.md` updated with exact commands, outcomes, next step and blockers. Continue while useful reversible work remains; do not keep retrying denied/charged providers or claim 24/7 monitoring. Stop at a meaningful gated handoff if missing permission or availability prevents the remaining stage.
+- Keep the portable venue research skill in `skill/` in sync with its repository copy in `.agents/skills/`. Run `python3 scripts/handoff_preflight.py` to check them and the workbook keys.
 
 ## Frontend changes
 

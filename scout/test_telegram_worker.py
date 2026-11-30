@@ -327,6 +327,41 @@ class TelegramDispatchTests(TestCase):
         dispatch(callback_update(branch, 3), self.members, client.send, bot)
         run.assert_not_called()
 
+    @patch.dict(os.environ, {}, clear=True)
+    @patch("catalog.bot.find_images")
+    def test_full_command_keeps_csv_and_photo_lookup_without_postgres(self, find):
+        from catalog.bot import CatalogChat
+        client = Mock()
+        find.return_value = None
+        dispatch(private_update("/search WILD Phnom Penh"), self.members, client.send, CatalogChat(client))
+        self.assertIn("WILD", client.send.call_args.args[1])
+        self.assertEqual(client.attach.call_args.args[1], "document")
+        self.assertIn(b"Record key", client.attach.call_args.args[2])
+        find.assert_called_once()
+
+    def test_custom_and_mode_back_restore_the_previous_screen(self):
+        from catalog.bot import CatalogChat
+        client = Mock()
+        bot = CatalogChat(client)
+        def button(label):
+            return next(button["callback_data"] for row in client.send.call_args.args[2] for button in row
+                        if button["text"] == label)
+        def tap(token):
+            dispatch(callback_update(token, 1), self.members, client.send, bot)
+
+        dispatch(private_update("/start"), self.members, client.send, bot)
+        for label in ("🔎 Find a venue", "Research modes", "Information only", "Back", "Custom"):
+            tap(button(label))
+        old_back = button("Back")
+        tap(button("+ Hours"))
+        run = button("Run")
+        tap(old_back)
+        self.assertIn("expired", client.answer.call_args.args[1])
+        tap(run)
+        tap(button("Back"))
+        self.assertIn("Hours", client.send.call_args.args[1])
+        self.assertTrue(button("✓ Hours"))
+
     @patch("catalog.bot.time.sleep")
     @patch("catalog.bot.result_photos")
     def test_result_card_for_zero_one_three_and_rejected_attachments(self, photos, _sleep):
@@ -360,6 +395,8 @@ class TelegramDispatchTests(TestCase):
         rating.return_value = {"rating": 4.6, "mapsUrl": exact, "attributions": [{"name": "Fixture Maps Data"}]}
         with patch.dict(os.environ, {}, clear=True):
             result = research.research(["WILD Phnom Penh"])
+        listing = "https://www.google.com/maps/place/WILD+Phnom+Penh/data=!3d11.55713!4d104.92546"
+        result["results"][0]["venue"]["mapsUrl"] = listing
         env = {
             "KAPPY_TELEGRAM_GOOGLE_RATINGS": "1",
             "KAPPY_GOOGLE_PLACES_API_KEY": "fixture-test-places-key",
@@ -379,7 +416,7 @@ class TelegramDispatchTests(TestCase):
                 _, text, keyboard = client.send.call_args.args
                 expected = mode == "live" and enabled
                 self.assertEqual("⭐ 4.6 · Google Maps · Fixture Maps Data" in text, expected)
-                self.assertEqual(keyboard[0][0]["url"] == exact, expected)
+                self.assertEqual(keyboard[0][0]["url"], exact if expected else listing)
         rating.assert_called_once()
 
 
@@ -433,6 +470,15 @@ class TelegramPollingTests(SimpleTestCase):
             poll(self.client_api, {}, self.state)
         self.assertEqual([call.args for call in self.client_api.updates.call_args_list], [(None,), (101,)])
         deliver.assert_called_once_with(update, {}, self.client_api.send, ANY)
+
+    def test_blocked_chat_skips_only_its_update(self):
+        updates = [private_update(), {**private_update(uid=42), "update_id": 101}]
+        self.client_api.updates.side_effect = [[updates[0]], [updates[1]], StopPolling]
+        with patch("scout.telegram_worker.dispatch", side_effect=[_api_error(403), None]) as deliver, \
+                self.assertRaises(StopPolling):
+            poll(self.client_api, {}, self.state)
+        self.assertEqual([call.args[0] for call in deliver.call_args_list], updates)
+        self.assertEqual(json.loads(self.cursor.read_text())["next"], 102)
 
     def test_invalid_cursor_stops_before_polling(self):
         for raw in ("truncated", "[]", '{"next":true,"at":123}', '{"next":1,"at":"oops"}',

@@ -22,7 +22,7 @@ const statusNames = {
   stale: 'Stale', 'not verified': 'Not verified', 'venue-published': 'Venue-published'
 };
 let config = {mode: null, modelEnabled: false, maxBatch: 10};
-let activeMode = null;
+let batchMode = null;
 let current = [];
 let busy = false;
 let batchLocality = '';
@@ -84,8 +84,7 @@ function badge(status) {
 }
 
 function setMode(mode, modelEnabled) {
-  activeMode = mode === 'live' || mode === 'demo' ? mode : null;
-  modePill.dataset.mode = activeMode || 'offline';
+  modePill.dataset.mode = mode || 'offline';
   modeText.textContent = mode === 'demo' ? 'Demo data' : mode === 'live' ? (modelEnabled ? 'Live · Model configured' : 'Live search') : 'Server unavailable';
 }
 
@@ -151,22 +150,23 @@ function renderFields(fields) {
 }
 
 function renderContacts(contacts) {
+  if (!contacts.length) return node('p', 'detail-empty', 'No verified business contacts.');
   const note = 'Only publicly listed professional names and official business contact channels.';
   const content = append(node('div', 'details-content'), node('p', 'subtle', note));
-  if (contacts.length) append(content, structuredList(contacts, (contact) => {
+  append(content, structuredList(contacts, (contact) => {
     const item = node('li', 'data-item');
     const person = [text(contact.name), text(contact.role)].filter(Boolean).join(' · ');
     const channel = [text(contact.channel), text(contact.value)].filter(Boolean).join(': ');
     append(item, person && node('strong', '', person), channel && node('p', '', channel), link('Contact source ↗', contact.sourceUrl, 'tiny-link'));
     return item;
   }));
-  else append(content, node('p', 'subtle', 'No professional contact verified.'));
   return detail(`Business contacts (${contacts.length})`, content);
 }
 
 function renderPhotos(photos) {
+  if (!photos.length) return node('p', 'detail-empty', 'No verified photo source.');
   const content = node('div', 'details-content');
-  if (photos.length) append(content, structuredList(photos, (photo) => {
+  append(content, structuredList(photos, (photo) => {
     const item = node('li', 'data-item');
     const previewUrl = url(photo.previewUrl, true);
     if (previewUrl) {
@@ -179,10 +179,10 @@ function renderPhotos(photos) {
       item.append(img);
     }
     append(item, node('p', 'photo-rights', text(photo.rights) || 'Link only. Reuse rights not verified.'),
-      link('View image ↗', photo.url, 'photo-link tiny-link'), link('Photo source ↗', photo.sourceUrl, 'tiny-link'));
+      photo.url !== photo.sourceUrl && link('View image ↗', photo.url, 'photo-link tiny-link'),
+      link('Photo source ↗', photo.sourceUrl, 'tiny-link'));
     return item;
   }));
-  else append(content, node('p', 'subtle', 'No image source verified. No images were copied.'));
   return detail(`Photo references (${photos.length})`, content);
 }
 
@@ -197,15 +197,11 @@ function googleImage(value) {
 }
 
 function googlePhotoPanel(venue) {
-  const mapLink = () => link('Open this branch in Google Maps ↗', venue.mapsUrl, 'tiny-link');
+  if (!config.googlePhotos?.enabled) return null;
   const section = node('div', 'google-photo-panel');
   const title = node('strong', 'google-attribution', 'Google Maps');
   title.setAttribute('translate', 'no');
   append(section, title);
-  if (!config.googlePhotos?.enabled) {
-    append(section, node('p', 'subtle', 'Open the listing to see venue photos. In-app previews are off.'), mapLink());
-    return section;
-  }
   const controls = node('div', 'google-photo-controls');
   const requestButton = node('button', 'outline-button', 'Load Google Maps photos');
   requestButton.type = 'button';
@@ -290,7 +286,7 @@ function googlePhotoPanel(venue) {
       if (seq === active) pending = false;
     }
   });
-  append(controls, requestButton, clear, mapLink());
+  append(controls, requestButton, clear);
   append(section, controls, status, grid, policy);
   return section;
 }
@@ -318,12 +314,16 @@ function renderResult(result, index) {
   if (venue?.address || venue?.category) {
     append(title, node('p', 'result-address', [text(venue.category), text(venue.address)].filter(Boolean).join(' · ')));
   }
-  append(top, title, badge(result.status));
+  const status = badge(result.status);
+  if (batchMode === 'demo' && result.status === 'matched') status.textContent = 'Demo match';
+  append(top, title, status);
   append(card, top);
-  if (result.message) append(card, node('p', 'result-copy', result.message));
+  if (result.message && !(batchMode === 'demo' && result.status === 'matched')) {
+    append(card, node('p', 'result-copy', result.message));
+  }
   if (venue?.summary) append(card, node('p', 'result-copy', venue.summary));
   if (venue) {
-    const links = append(node('div', 'result-links'), link('Venue website ↗', venue.website), link('Maps ↗', venue.mapsUrl));
+    const links = append(node('div', 'result-links'), link('Venue website ↗', venue.website), link('Google Maps ↗', venue.mapsUrl));
     if (links.children.length) append(card, links);
     const fields = renderFields(arr(venue.fields));
     append(card, append(node('div', 'details-grid'), fields, renderContacts(arr(venue.contacts)), renderPhotos(arr(venue.photos)),
@@ -363,11 +363,14 @@ function updateResults() {
   Array.from(list.children).forEach((card, index) => {
     card.hidden = reviewOnly && current[index].status === 'matched';
   });
-  runStatus.textContent = current.length ? `${matched} of ${current.length} matched${remaining ? ` · ${remaining} unresolved` : ''}${activeMode === 'demo' ? ' · Demo fixtures, not checked live' : ''}` : '';
+  runStatus.textContent = current.length ? `${matched} of ${current.length} matched${remaining ? ` · ${remaining} unresolved` : ''}${batchMode === 'demo' ? ' · Demo fixtures, not checked live' : ''}` : '';
 }
 
 async function readResponse(response) {
-  if (response.status === 401) throw new Error('Your session has ended. Sign in again to continue.');
+  if (response.status === 401) {
+    window.location.replace('/login?expired=1');
+    throw new Error('Your session has ended. Sign in again to continue.');
+  }
   let payload;
   try { payload = await response.json(); }
   catch { throw new Error('The research server returned an unreadable response.'); }
@@ -395,11 +398,14 @@ async function research(queries, slot = null) {
     });
     const payload = await readResponse(response);
     if (!Array.isArray(payload?.results) || payload.results.length < 1) throw new Error('The server did not return venue results.');
-    if (payload.mode === 'live' || payload.mode === 'demo') setMode(payload.mode, config.modelEnabled);
+    if (!['live', 'demo'].includes(payload.mode)) throw new Error('The server did not identify the research mode.');
+    if (slot !== null && payload.mode !== batchMode) throw new Error('The research mode changed. Run the full list again to check this branch.');
+    setMode(payload.mode, config.modelEnabled);
     const results = arr(payload.results);
     if (!results.length) throw new Error('The server did not return readable venue results.');
     if (slot === null) {
       current = results;
+      batchMode = payload.mode;
       batchLocality = place;
       reviewOnly = false;
       list.replaceChildren(...current.map(renderResult));
@@ -460,16 +466,16 @@ function csv(value) {
 function exportResearch(format) {
   const results = current.filter((result) => result.status === 'matched' && result.venue);
   if (!results.length) return;
-  const filename = `kappy-research-${activeMode || 'unknown'}-${new Date().toISOString().slice(0, 10)}`;
+  const filename = `kappy-research-${batchMode}-${new Date().toISOString().slice(0, 10)}`;
   if (format === 'json') {
-    download(JSON.stringify({mode: activeMode, status: 'research only', locality: batchLocality, results}, null, 2), 'application/json', filename + '.json');
+    download(JSON.stringify({mode: batchMode, status: 'research only', locality: batchLocality, results}, null, 2), 'application/json', filename + '.json');
     return;
   }
   const headers = ['Mode', 'Review status', 'Branch ID', 'Venue', 'Address', 'Category', 'Summary', 'Website', 'Maps link',
     'Checked', 'Fields (label / value / evidence / source)', 'Public business contacts and sources', 'Photo references and rights', 'Sources'];
   const rows = results.map((result) => {
     const v = result.venue;
-    return [activeMode, 'Research only', v.id, v.name, v.address, v.category, v.summary, v.website, v.mapsUrl, v.checkedAt,
+    return [batchMode, 'Research only', v.id, v.name, v.address, v.category, v.summary, v.website, v.mapsUrl, v.checkedAt,
       arr(v.fields).map((item) => [item.label, item.value, item.status, item.sourceUrl].map(text).filter(Boolean).join(' / ')),
       arr(v.contacts).map((item) => [item.name, item.role, item.channel, item.value, item.sourceUrl].map(text).filter(Boolean).join(' / ')),
       arr(v.photos).map((item) => [item.url, item.rights, item.sourceUrl].map(text).filter(Boolean).join(' / ')),

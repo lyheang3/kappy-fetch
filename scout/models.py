@@ -11,7 +11,7 @@ class Access(models.Model):
 
     @classmethod
     def active_generation(cls, user):
-        return cls.objects.filter(user=user, state="active").values_list("generation", flat=True).first()
+        return cls.objects.filter(user=user, user__is_active=True, state="active").values_list("generation", flat=True).first()
 
 
 class Invite(models.Model):

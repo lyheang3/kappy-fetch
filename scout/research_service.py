@@ -29,8 +29,8 @@ def limited(key, cap, seconds=60):
 
 
 def run_research(user, inputs, locality="Phnom Penh", *, independent_sources=False, selection=None):
-    if not user.is_authenticated or not Access.objects.filter(
-            user_id=user.pk, user__is_active=True, state="active").exists():
+    generation = Access.active_generation(user) if user.is_authenticated else None
+    if generation is None:
         raise RequestProblem(403, "An approved Scout membership is required.")
 
     inputs, locality = _validate_request({"inputs": inputs, "locality": locality}, _safe_config(research)["maxBatch"])
@@ -52,6 +52,8 @@ def run_research(user, inputs, locality="Phnom Penh", *, independent_sources=Fal
         if len(json.dumps(result)) > MAX_RESPONSE:
             raise RequestProblem(502, "The result is too large. Try a smaller batch.")
         with transaction.atomic():
+            if Access.active_generation(user) != generation:
+                raise RequestProblem(403, "Your access changed. Sign in again to continue.")
             batch = Batch.objects.create(user=user, mode=result["mode"], count=len(inputs),
                                          result=result if result["mode"] == "demo" else None)
             Audit.objects.create(actor=user, action="research", target=batch.pk)

@@ -7,6 +7,8 @@ from urllib.error import HTTPError, URLError
 from urllib.parse import urlencode, urlsplit
 from urllib.request import HTTPRedirectHandler, Request, build_opener
 
+from research import _norm
+
 SEARCH_URL = "https://places.googleapis.com/v1/places:searchText"
 MEDIA_BASE = "https://places.googleapis.com/v1/"
 FIELDS = "places.id,places.displayName,places.formattedAddress,places.photos"
@@ -90,12 +92,8 @@ def _request(url, key, payload=None, mask=None):
     except (URLError, OSError, ValueError, RecursionError):
         raise PlacesError("Google Maps photos are unavailable right now.") from None
 
-def _plain(text):
-    clean = unicodedata.normalize("NFKC", text).casefold()
-    return " ".join(re.findall(r"[^\W_]+", clean, re.UNICODE))
-
 def _name(text):
-    clean = _plain(text)
+    clean = _norm(text)
     return " ".join(t for t in clean.split()
                     if t not in {"restaurant","cafe","café","phnom","penh","cambodia"})
 
@@ -106,6 +104,8 @@ def _address(text):
     primary = (forward or backward).group(1) if (forward or backward) else ""
     # Keep the compound part of a building number, e.g. 64ZB or 13Y.
     house = re.match(r"^\s*(?:#|no\.?\s*)?\s*([0-9]{1,5}[a-z]{0,3})(?=\s|,|$)", raw)
+    if house and backward and not forward and house.start(1) == backward.start(1):
+        house = None
     return primary, house.group(1) if house else ""
 
 def _matching(place, name, address):
@@ -116,13 +116,15 @@ def _matching(place, name, address):
     provider_address = _text(place.get("formattedAddress"), 350)
     if not _name(name) or _name(name) != _name(provider_name):
         return False
-    a, b = _plain(address), _plain(provider_address)
+    a, b = _norm(address), _norm(provider_address)
     if not a or not b:
         return False
     # No matching on venue name, approximate coordinates, or a city by itself.
-    if a == b:
-        return bool(re.search(r"\d", a))
     street, house = _address(address)
+    if a == b:
+        # Matching neighborhood or street labels alone cannot identify a branch.
+        return bool(house and re.search(
+            r"\b(?:street|st|road|rd|rue|quay|boulevard|blvd|avenue|ave|lane|ln)\b|ផ្លូវ", a))
     pstreet, phouse = _address(provider_address)
     return bool(street and house and street == pstreet and house == phouse and
                 "phnom penh" in a and "phnom penh" in b)
@@ -163,7 +165,7 @@ def rating_for_branch(name, address, place_id=""):
 
 def _attributions(data):
     if not isinstance(data, list):
-        return []
+        return None
     result = []
     for author in data:
         if not isinstance(author, dict):
@@ -196,7 +198,7 @@ def photos_for_branch(name, address):
         resource = item.get("name")
         parts = PHOTO_RESOURCE.fullmatch(resource) if isinstance(resource, str) else None
         source = _url(item.get("googleMapsUri"), MAP_HOSTS)
-        authors = _attributions(item.get("authorAttributions"))
+        authors = _attributions(item.get("authorAttributions", []))
         if not parts or parts.group(1) != p["id"] or not source or authors is None:
             continue
         query = urlencode({"maxWidthPx":720, "maxHeightPx":640, "skipHttpRedirect":"true"})

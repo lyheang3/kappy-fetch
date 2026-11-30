@@ -2,6 +2,7 @@ import os
 from pathlib import Path
 import secrets
 import stat
+from tempfile import NamedTemporaryFile
 from urllib.parse import urlsplit
 
 from server import normalized_origin
@@ -14,11 +15,16 @@ STATE.mkdir(mode=0o700, parents=True, exist_ok=True)
 if STATE.stat().st_uid != os.getuid() or STATE.stat().st_mode & 0o077:
     raise ValueError("KAPPY_STATE_DIR must be owned by this user and mode 0700")
 secret_file = STATE / "secret-key"
-try:
-    with open(secret_file, "x", opener=lambda path, flags: os.open(path, flags, 0o600)) as secret:
+if not secret_file.exists():
+    # Web and Telegram can start together. Publish only a completely written key.
+    with NamedTemporaryFile(mode="w", dir=STATE) as secret:
         secret.write(secrets.token_urlsafe(64))
-except FileExistsError:
-    pass
+        secret.flush()
+        os.fsync(secret.fileno())
+        try:
+            os.link(secret.name, secret_file)
+        except FileExistsError:
+            pass
 if (secret_file.is_symlink() or not stat.S_ISREG(secret_file.stat().st_mode)
         or secret_file.stat().st_uid != os.getuid() or secret_file.stat().st_mode & 0o077):
     raise ValueError("The secret key must be a private regular file")
@@ -26,8 +32,14 @@ SECRET_KEY = secret_file.read_text().strip()
 if len(SECRET_KEY) < 64:
     raise ValueError("The secret key is incomplete")
 database_file = STATE / "pilot.sqlite3"
-if database_file.exists() and (database_file.is_symlink() or database_file.stat().st_mode & 0o077):
-    raise ValueError("The pilot database must be a private regular file")
+try:
+    database_info = database_file.lstat()
+except FileNotFoundError:
+    pass
+else:
+    if (not stat.S_ISREG(database_info.st_mode) or database_info.st_uid != os.getuid()
+            or database_info.st_mode & 0o077):
+        raise ValueError("The pilot database must be a private regular file")
 DEBUG = False
 ALLOWED_HOSTS = ["127.0.0.1", "localhost"]
 PUBLIC_ORIGIN = os.getenv("KAPPY_PUBLIC_ORIGIN", "").strip()

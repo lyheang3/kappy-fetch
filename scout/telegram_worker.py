@@ -113,4 +113,9 @@ def poll(client, members, state):
                 file.flush()
                 os.fsync(file.fileno())
             temporary.replace(cursor)
-            dispatch(update, members, client.send, catalog)
+            try:
+                dispatch(update, members, client.send, catalog)
+            except TelegramError as exc:
+                # A member can block the bot while their lookup is running.
+                if exc.status != 403:
+                    raise

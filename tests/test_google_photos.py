@@ -88,6 +88,9 @@ class Photos(unittest.TestCase):
 
     def test_ambiguous_address_or_duplicate_exact_branches_never_fetch_media(self):
         for address, places in [("Phnom Penh", [place()]),(ADDRESS,[place(),place("DEMO_BRANCH_B")]),
+                       ("BKK1, Phnom Penh", [place(address="BKK1, Phnom Penh")]),
+                       ("Street 163, Phnom Penh", [place(address="Street 163, Phnom Penh")]),
+                       ("163 Street, Phnom Penh", [place(address="163 Street, Phnom Penh")]),
                        ("#64 St 361, Phnom Penh",[place()])]:
             with patch.dict(os.environ,CFG,clear=True), patch.object(gp,"_request",return_value={"places":places}) as r:
                 data=gp.photos_for_branch(NAME,address)
@@ -97,11 +100,17 @@ class Photos(unittest.TestCase):
 
     def test_requires_link_and_rejects_cross_branch_or_wrong_image_hosts(self):
         scenarios=[(place(googleMapsUri=""),1),(place(venue_name="Other Café"),1),
+                   (place(authorAttributions={"displayName": "A Photographer"}),1),
                    (place(**{"name":"places/OTHER_ID/photos/DEMO_PHOTO"}),1)]
         for branch,calls in scenarios:
             with patch.dict(os.environ,CFG,clear=True), patch.object(gp,"_request",return_value={"places":[branch]}) as r:
                 self.assertFalse(gp.photos_for_branch(NAME,ADDRESS)["photos"])
                 self.assertEqual(r.call_count,calls)
+        with patch.dict(os.environ, CFG, clear=True), patch.object(gp, "_request", return_value={
+                "places": [place(venue_name="ហាង កី")],
+        }) as req:
+            self.assertEqual(gp.photos_for_branch("ហាង កា", ADDRESS)["status"], "unverified")
+            req.assert_called_once()
         with patch.dict(os.environ,CFG,clear=True), patch.object(gp,"_request",side_effect=[{"places":[place()]},
                                    {"photoUri":"https://lh3.googleusercontent.com.evil.test/a"}]):
             self.assertEqual(gp.photos_for_branch(NAME,ADDRESS)["status"], "empty")

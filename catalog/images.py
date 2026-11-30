@@ -155,6 +155,13 @@ def find_images(query, name):
     return None
 
 
+def approval_matches(references, photo):
+    # A reviewer can change the rights or attribution while the image downloads.
+    return references.filter(pk=photo.pk, active=True, branch__closed=False, credit=photo.credit,
+                             license=photo.license, image_url=photo.image_url, source_url=photo.source_url,
+                             permission_url=photo.permission_url).exists()
+
+
 def result_photos(user, venue, branch=None):
     """Load up to three approved branch photos without storing their bytes."""
     if limited(f"catalog-images:{user.pk}", 8) or limited("catalog-images-global", 40, 3600):
@@ -193,16 +200,15 @@ def result_photos(user, venue, branch=None):
     if branch is not None:
         if not type(branch).objects.filter(pk=branch.pk, closed=False).exists():
             return []
-        # A reviewer can revoke or change a reference while its image downloads.
-        prepared = [(photo, result) for photo, result in prepared if not photo.pk or branch.photo_refs.filter(
-            pk=photo.pk, active=True, branch__closed=False, credit=photo.credit, license=photo.license,
-            image_url=photo.image_url, source_url=photo.source_url, permission_url=photo.permission_url,
-        ).exists()]
+        prepared = [(photo, result) for photo, result in prepared if not photo.pk or approval_matches(branch.photo_refs, photo)]
     return [result for _, result in prepared]
 
 
 def fetch_photo(url):
-    from PIL import Image, ImageOps
+    try:
+        from PIL import Image, ImageOps
+    except ImportError:
+        raise ValueError("Photo processing is unavailable on this worker.") from None
 
     parsed = urlsplit(_attachment_url(url))
     connection = PublicHTTPSConnection(parsed.hostname, timeout=5, context=ssl.create_default_context())

@@ -20,7 +20,7 @@ from scout.telegram_messages import compact_venue, detail_reply, display_venue, 
 from scout.telegram_transport import TelegramError
 from server import RequestProblem, _validate_request
 from .export import brief_csv
-from .images import fetch_photo, find_images, result_photos
+from .images import approval_matches, fetch_photo, find_images, result_photos
 
 if apps.is_installed("catalog"):
     from .models import Branch, ImportBatch, Lead, PhotoReference
@@ -160,20 +160,22 @@ class CatalogChat:
                         self._modes(send)
                     elif action == "prompt":
                         mode, batch, *compact = data
-                        self._prompt(owner, mode, batch, send, compact=bool(compact and compact[0]))
+                        back = ("Back", "batches", (True,)) if batch else ("Back", "modes", ())
+                        self._prompt(owner, mode, batch, send, compact=bool(compact and compact[0]), back=back)
                     elif action == "custom":
-                        self._custom(owner, Selection(()), send)
+                        self._custom(owner, data[0] if data else Selection(()), send)
                     elif settings.CATALOG_ENABLED:
                         self._batches(send, compact=bool(data))
                 elif action == "custom-choice":
                     _, choice = data
                     selection = current[3]
+                    self._discard_choices(owner)
                     if choice == "cancel":
                         self.custom.pop(owner, None)
                         self._home(send, "Custom research cancelled.")
                     elif choice == "run" and selection.fields:
                         self.custom.pop(owner, None)
-                        self._prompt(owner, selection, "", send)
+                        self._prompt(owner, selection, "", send, back=("Back", "custom", (selection,)))
                     elif choice in ("concise", "detailed"):
                         self._custom(owner, Selection(selection.fields, choice == "detailed"), send)
                     elif choice in GROUPS:
@@ -276,9 +278,10 @@ class CatalogChat:
         options.extend([("Back", "modes", ()), ("Cancel", "custom-choice", (revision, "cancel"))])
         send(f"Custom research\n{labels}\n{detail}", options)
 
-    def _prompt(self, owner, mode, batch, send, *, compact=False):
+    def _prompt(self, owner, mode, batch, send, *, compact=False, back=BACK):
         self._remember(self.prompts, owner[1], owner, mode, (batch, compact), 128)
-        options = [("Research modes", "modes", ()), BACK, CANCEL] if compact else [BACK, CANCEL]
+        options = [("Research modes", "modes", ())] if compact and back[1] != "modes" else []
+        options.extend([back, CANCEL])
         send(f"Batch: {batch}\n{PROMPT}" if batch else PROMPT, options)
 
     def _batches(self, send, *, compact=False):
@@ -286,15 +289,14 @@ class CatalogChat:
         batches = list(ImportBatch.objects.filter(Exists(verified)).order_by("-acquired_on", "key")[:8])
         send("Choose a batch, then search by name." if batches else "No reviewed batches yet.",
              [(f"{item.district} · {item.key}", "prompt", (FULL, item.key, compact)) for item in batches]
-             + [BACK, CANCEL])
+             + [("Back", "modes", ()) if compact else BACK, CANCEL])
 
     def _query(self, user, value, mode, batch, send, *, attach=None, send_media=None, compact=False):
         if not settings.CATALOG_ENABLED:
             if compact or mode.fields == IMAGES.fields:
                 self._compact_research(user, [value], mode, None, send, send_media)
             else:
-                for reply in format_result(run_research(user, [value], selection=mode), selection=mode):
-                    send(reply, [FIND])
+                self._research(user, value, None, mode, send, attach)
             return
         if limited(f"catalog-search:{user.pk}", 20):
             raise RequestProblem(429, "Catalog search limit reached. Try again shortly.")
@@ -330,18 +332,23 @@ class CatalogChat:
                 return
             candidates = search(hint[:150], district=district, batch=batch)
         if compact and len(candidates) == 1:
-            self._branch(user, candidates[0].pk, mode, send, attach, send_media)
-            return
-        if compact and not candidates:
+            candidate = candidates[0]
+            # Trigram hits can be different businesses that share words such as "Specialty Coffee".
+            if ((place_id and place_id == candidate.place_id) or
+                    (not place_id and (candidate.rank < 2 or candidate.name_key.startswith(name_key(hint) + " ")))):
+                self._branch(user, candidate.pk, mode, send, attach, send_media)
+                return
+        if compact and not candidates and not (batch or district):
             self._compact_research(user, [query], mode, None, send, send_media)
             return
         group = object()
         actions = [(f"{plain(row.name, 36)} · {plain(row.address, 41)}",
                     "branch", (row.pk, mode, group) if compact else (row.pk, mode)) for row in candidates]
-        actions.append(("Search public sources", "web", (query, mode, "Phnom Penh", group) if compact else (query, mode)))
+        public_label = "Search outside these filters" if batch or district else "Search public sources"
+        actions.append((public_label, "web", (query, mode, "Phnom Penh", group) if compact else (query, mode)))
         actions.extend([("Try again", "prompt", (mode, batch, compact)), BACK, CANCEL])
-        summary = ("Choose a venue by name and address." if len(candidates) > 1 else
-                   "One verified catalog match." if candidates else "No verified catalog match in these filters.")
+        summary = ("Choose a venue by name and address." if candidates else
+                   "No verified catalog match in these filters." if batch or district else "No verified catalog match.")
         send(summary + (f" Batch: {batch}." if batch else ""), actions)
 
     def _branch(self, user, branch_id, mode, send, attach, send_media=None):
@@ -371,6 +378,9 @@ class CatalogChat:
             return
         selection = Selection(tuple(field for field in requested.fields if field != "amenities"), requested.detailed)
         result = run_research(user, inputs, locality, selection=selection)
+        if branch and not Branch.objects.filter(pk=branch.pk, closed=False).exists():
+            self._home(send, "This branch is no longer available.")
+            return
         for index, row in enumerate(result["results"]):
             if index:
                 time.sleep(1)
@@ -380,7 +390,7 @@ class CatalogChat:
                             "web", (item["query"], requested, locality, group)) for item in row["candidates"][:8]]
                 send("Several branches match. Choose an address.", [*choices, BACK, CANCEL])
             elif row["status"] != "matched":
-                if branch and Branch.objects.filter(pk=branch.pk, closed=False).exists():
+                if branch:
                     venue = {"name": branch.name, "address": branch.address, "category": branch.category,
                              "fields": [], "contacts": []}
                     self._result_card(user, venue, locality, result["mode"], selection, branch, send, send_media)
@@ -420,6 +430,8 @@ class CatalogChat:
         maps_url = research._map_url(f"{venue['name']}, {address}")
         if place_id:
             maps_url += "&" + urlencode({"query_place_id": place_id})
+        elif (verified_url := research._public_url(venue.get("mapsUrl"))) and research.parse_input(verified_url)[0] == "maps":
+            maps_url = verified_url
         rating = None
         if (mode == "live" and google_photos.rating_enabled()
                 and not limited(f"photos:{user.pk}", 5) and not limited("photos-global", 20, 3600)):
@@ -474,7 +486,7 @@ class CatalogChat:
         if row["status"] == "ambiguous":
             send("Several branches match. Select an exact address.",
                  [(f"{plain(item['name'], 42)} · {plain(item['address'], 33)}", "web", (item["query"], requested))
-                  for item in row["candidates"][:8]])
+                  for item in row["candidates"][:8]] + [BACK, CANCEL])
         elif row["status"] != "matched":
             if "images" in requested.fields and branch:
                 self._images(user, query, branch, send, attach, empty=EMPTY)
@@ -558,10 +570,10 @@ class CatalogChat:
         scope = "In-chat preview only" if preview else "Cleared for KAPPY reuse"
         caption = f"{scope}\n{credit} · {photo.license}\nResized for Telegram"
         keyboard = [[{"text": "Photo credit", "url": photo.source_url},
-                     {"text": "Permission" if preview else "License", "url": photo.permission_url}]]
+                     {"text": "Permission" if photo.license.startswith("owner-") else "License", "url": photo.permission_url}]]
         try:
             content = fetch_photo(photo.image_url)
-            if photo.pk and not PhotoReference.objects.filter(pk=photo.pk, active=True, branch__closed=False).exists():
+            if photo.pk and not approval_matches(PhotoReference.objects, photo):
                 send("This photo is no longer approved for delivery.")
                 return
             attach("photo", content, caption, keyboard=keyboard)

@@ -76,15 +76,6 @@ def _branch_blocks(body, venue_name, address, pin, quote=""):
             or pin and _pin(line) == pin]
 
 
-def _name_matches(query, name):
-    generic = {"cafe", "coffee", "restaurant", "shop", "bar", "tea", "the", "specialty"}
-    if research._parts(name) - generic and _contains(query, name):
-        return True
-    brand = re.split(r",|\s+phnom penh\b|\s+ភ្នំពេញ", query, maxsplit=1, flags=re.I)[0]
-    tokens = research._parts(brand)
-    return bool(tokens - generic and len(research._norm(brand)) >= 2 and _contains(name, brand))
-
-
 def _source(item, docs):
     identifier = item.get("source_id")
     if isinstance(identifier, str) and re.fullmatch(r"[1-9][0-9]?", identifier):
@@ -121,7 +112,7 @@ def _evidence_groups(model, docs, query, locality, selection, map_pin):
         name = research._trim(item.get("name"), 110)
         address = research._trim(item.get("address"), 200)
         src = _source(item, docs)
-        if not (src and _name_matches(query, name) and research._locality_matches(locality, address, name)
+        if not (src and research._name_matches(query, name) and research._locality_matches(locality, address, name)
                 and _contains(src["snippet"], name) and _contains(src["snippet"], address)):
             continue
         marker = street_address(address)
@@ -201,8 +192,8 @@ def _evidence_groups(model, docs, query, locality, selection, map_pin):
                 value = research._trim(item.get("value"), 100)
                 if item.get("channel") != "business_phone" or not value or not any(
                         research._trusted_domain(page["url"]) != host
-                        and _contains(page["snippet"], value)
-                        and _branch_blocks(page["snippet"], name, address, group["pin"], value)
+                        and any(research._public_contact_context({"title": "", "snippet": block}, value)
+                                for block in _branch_blocks(page["snippet"], name, address, group["pin"]))
                         for page in documents.values()):
                     return None
             return source if any(research._verbatim({"title": "", "snippet": block}, quote)
@@ -250,7 +241,10 @@ def _live(original, query, locality, selection):
     except ValueError:
         seconds = 55
     deadline = start + seconds
-    map_match = MAP_PIN.search(unquote(original)) if research.parse_input(original)[0] == "maps" else None
+    parsed = None
+    if research.parse_input(original)[0] == "maps":
+        parsed = urlsplit(research._public_url(original if "://" in original else "https://" + original))
+    map_match = MAP_PIN.search(unquote(parsed.path)) if parsed else None
     pin = _pin(",".join(map_match.groups())) if map_match else ()
     model_name = research._value("KAPPY_MODEL_NAME")
     if not model_name or not research._value("KAPPY_MODEL_URL"):
@@ -325,6 +319,8 @@ def _live(original, query, locality, selection):
         return {"input": original, "status": "ambiguous",
                 "candidates": [research._candidate(venue["name"], venue["address"]) for venue in venues]}
     if venues:
+        if pin and venues[0]["branchPin"] == pin and parsed.path.startswith("/maps/place/"):
+            venues[0]["mapsUrl"] = parsed._replace(query="", fragment="").geturl()
         return {"input": original, "status": "matched", "venue": venues[0]}
     return {"input": original, "status": "unverified"}
 

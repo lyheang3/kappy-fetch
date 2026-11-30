@@ -1,11 +1,30 @@
+from contextlib import closing, contextmanager
 import fcntl
 from pathlib import Path
 import shutil
 import sqlite3
+from tempfile import TemporaryDirectory
 
 from django.conf import settings
 from django.core.management.base import BaseCommand, CommandError
-from django.contrib.sessions.models import Session
+from django.db import connection
+
+
+@contextmanager
+def pilot_snapshot(path):
+    if not path.is_file():
+        raise CommandError("The pilot database is missing.")
+    try:
+        with closing(sqlite3.connect(path.as_uri() + "?mode=ro", uri=True)) as source:
+            tables = {row[0] for row in source.execute("SELECT name FROM sqlite_master WHERE type='table'")}
+            required = {"django_migrations", *connection.introspection.django_table_names()}
+            if not required <= tables:
+                raise CommandError("The database is missing pilot tables.")
+            if source.execute("PRAGMA integrity_check").fetchone()[0] != "ok":
+                raise CommandError("Database integrity check failed.")
+            yield source
+    except sqlite3.DatabaseError as error:
+        raise CommandError("Could not read or copy the pilot database.") from error
 
 
 class Command(BaseCommand):
@@ -19,14 +38,17 @@ class Command(BaseCommand):
         folder = Path(directory).expanduser().resolve()
         if folder == settings.BASE_DIR or settings.BASE_DIR in folder.parents:
             raise CommandError("Backups must be outside the source directory.")
+        if folder == settings.STATE:
+            raise CommandError("Choose a backup directory separate from pilot state.")
         database = settings.STATE / "pilot.sqlite3"
         if not restore:
-            folder.mkdir(mode=0o700, parents=True, exist_ok=False)
-            with sqlite3.connect(database) as source, sqlite3.connect(folder / "pilot.sqlite3") as target:
-                source.backup(target)
-            shutil.copyfile(settings.STATE / "secret-key", folder / "secret-key")
+            with pilot_snapshot(database) as source:
+                folder.mkdir(mode=0o700, parents=True, exist_ok=False)
+                with closing(sqlite3.connect(folder / "pilot.sqlite3")) as target:
+                    source.backup(target)
+                shutil.copyfile(settings.STATE / "secret-key", folder / "secret-key")
         else:
-            if folder.stat().st_mode & 0o077:
+            if not folder.is_dir() or folder.stat().st_mode & 0o077:
                 raise CommandError("Backup directory must have mode 0700.")
             source_path = folder / "pilot.sqlite3"
             key_path = folder / "secret-key"
@@ -42,12 +64,15 @@ class Command(BaseCommand):
                     fcntl.flock(bot_lock, fcntl.LOCK_EX | fcntl.LOCK_NB)
                 except BlockingIOError:
                     raise CommandError("Stop the pilot service and Telegram worker before restoring.") from None
-                with sqlite3.connect(f"file:{source_path}?mode=ro", uri=True) as source:
-                    if source.execute("PRAGMA integrity_check").fetchone()[0] != "ok":
-                        raise CommandError("Backup failed its integrity check.")
-                    source.execute("SELECT id FROM scout_access LIMIT 1")
-                    with sqlite3.connect(database) as target:
-                        source.backup(target)
-                shutil.copyfile(key_path, settings.STATE / "secret-key")
-                Session.objects.all().delete()
+                # Prepare the key and revoke restored sessions before replacing any live data.
+                with pilot_snapshot(source_path) as source, TemporaryDirectory(dir=settings.STATE) as temporary:
+                    staged = Path(temporary)
+                    shutil.copyfile(key_path, staged / "secret-key")
+                    with closing(sqlite3.connect(staged / "restore.sqlite3")) as snapshot:
+                        source.backup(snapshot)
+                        snapshot.execute("DELETE FROM django_session")
+                        snapshot.commit()
+                        with closing(sqlite3.connect(database)) as target:
+                            snapshot.backup(target)
+                    (staged / "secret-key").replace(settings.STATE / "secret-key")
         self.stdout.write("Restore complete; all sessions revoked." if restore else "Private backup complete.")

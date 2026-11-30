@@ -8,11 +8,15 @@ The default **Full** search returns a compact venue card with Google Maps and
 **More** buttons. Open **More** for **Contacts** or **Menu**. Use **Research modes**
 on the input screen for **Information only**, **Image only**, or **Custom**.
 **Browse batches** appears there when the optional PostgreSQL catalog is enabled.
+If the catalog has only a fuzzy name match, choose its address to confirm.
+A search with a batch or district filter asks before looking outside that filter.
 Back and Cancel return to the previous step or clear the search. If a button
 expires, tap the fresh **Find a venue** button.
 
 Full sends up to three eligible photos ahead of the result card when available.
 Each photo carries its credit and a link to the source and permissions.
+Image attachments use the Pillow version pinned in `requirements-catalog.txt`.
+A worker with only the base dependencies can still send the venue card.
 Teammates can open the web workspace for CSV/JSON exports and opt-in Places
 photo previews. [Catalog setup and photo approvals](../CATALOG.md)
 
@@ -78,6 +82,6 @@ The default request budget is 55 seconds per venue. `KAPPY_ONBOARDING_SECONDS` a
 
    In staging, look for `Starting Telegram polling in demo mode.` The worker checks that the database is readable and at least one mapped member is active and approved before contacting Telegram.
 
-   Have the mapped member open the private chat, tap **Start** then **Find a venue**, and enter *WILD Phnom Penh*. Check the exact branch, then open **More → Contacts** for Reservations. Stop with Ctrl-C. On a Telegram rate limit, denial, connection failure or polling conflict, the worker stops. Resolve the cause before restarting. A dedicated polling bot must have no existing webhook. [Telegram polling and webhooks](https://core.telegram.org/bots/api#getupdates)
+   Have the mapped member open the private chat, tap **Start** then **Find a venue**, and enter *WILD Phnom Penh*. Check the exact branch, then open **More → Contacts** for Reservations. Stop with Ctrl-C. If a member blocks the bot, the worker continues serving the other chats. A Telegram rate limit, polling denial, connection failure or polling conflict stops the worker. Resolve the cause before restarting. A dedicated polling bot must have no existing webhook. [Telegram polling and webhooks](https://core.telegram.org/bots/api#getupdates)
 
 Live Telegram delivery and live Gemini output require authorized staging verification. The local `--poll` integration test exercises the real command, cursor, approval check, demo research and reply serialization with Telegram HTTP responses simulated.

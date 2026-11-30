@@ -7,6 +7,10 @@ if (location.hash) {
     history.replaceState(null, '', '/join');
   }
 }
+// Opening a second invite on /join can change only the fragment and reuse the previous form.
+if (location.pathname === '/join') window.addEventListener('hashchange', () => {
+  if (location.hash) location.reload();
+});
 
 function showError(element, message) {
   element.textContent = message;
@@ -50,6 +54,10 @@ async function accountAction(data) {
     headers: {'Content-Type': 'application/json', 'X-CSRFToken': document.querySelector('[name=csrfmiddlewaretoken]').value},
     body: JSON.stringify(data)
   });
+  if (response.status === 401) {
+    location.replace('/login?expired=1');
+    throw new Error('Your session has ended. Sign in again to continue.');
+  }
   const result = await response.json();
   if (!response.ok) throw new Error(result.error || 'The account action failed. Reload to check the current state.');
   return result;
@@ -61,17 +69,22 @@ if (inviteForm) inviteForm.addEventListener('submit', async event => {
   const button = inviteForm.querySelector('button');
   if (button.disabled) return;
   const resultText = document.getElementById('invite-result');
+  const inviteLink = document.getElementById('invite-link');
+  const linkField = document.getElementById('invite-link-field');
   const errorText = document.getElementById('invite-error');
   const refreshMembers = document.getElementById('refresh-members');
+  const email = document.getElementById('email').value.trim();
   showError(errorText, '');
-  resultText.textContent = '';
-  refreshMembers.hidden = true;
   button.disabled = true;
   try {
-    const result = await accountAction({action: 'invite', email: document.getElementById('email').value});
-    resultText.textContent = 'Share privately (shown once): ' + location.origin + result.invite;
+    const result = await accountAction({action: 'invite', email});
+    resultText.textContent = 'Copy this link before leaving. Share it privately with ' + email + '.';
+    inviteLink.value = location.origin + result.invite;
+    linkField.hidden = false;
     refreshMembers.hidden = false;
     inviteForm.reset();
+    inviteLink.focus();
+    inviteLink.select();
   } catch (error) { showError(errorText, error.message); }
   finally { button.disabled = false; }
 });

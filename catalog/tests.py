@@ -110,6 +110,11 @@ class CatalogTests(TestCase):
         row = Lead.objects.get(batch__key="fixture", source_id="workbook:wat-chocolate-bkk1")
         with self.assertRaisesMessage(ValueError, "record key"):
             review_lead(row.pk, "Preserve stable ID.", branch_key="new-id", evidence=self.source)
+        same_address, _ = self.add_lead(source_id="test:same-address", name="Another café")
+        review_lead(same_address.pk, "Separate business at this address.", branch_key="another-cafe",
+                    evidence=self.source)
+        with self.assertRaisesMessage(ValueError, "record key"):
+            review_lead(row.pk, "Same street address.", existing_key="another-cafe", evidence=self.source)
         tags = {"@id": 12, "@type": "node", "amenity": "cafe", "name": "Example", "addr:street": "Street 42"}
         geojson = {"type": "FeatureCollection", "features": [{"properties": tags}, {"properties": {"shop": "clothes"}}]}
         self.assertEqual(osm_rows(geojson)[0]["source_url"], "https://www.openstreetmap.org/node/12")
@@ -185,6 +190,50 @@ class CatalogTests(TestCase):
         self.assertIn("More", [row[0]["text"] for row in keyboard])
         photos.assert_called_once()
         self.assertEqual(photos.call_args.args[2].pk, branch.pk)
+        self.client_api.attach.assert_not_called()
+
+    @patch("catalog.bot.run_research")
+    def test_unique_fuzzy_match_and_filtered_miss_need_confirmation(self, run):
+        self.add_branch()
+        self.message("/start")
+        self.click(self.buttons()["🔎 Find a venue"])
+        self.message("Chocolate")
+        self.assertIn("WAT Chocolate · #64 Street 360", self.buttons())
+        run.assert_not_called()
+        self.click(self.buttons()["Try again"])
+        self.message("WAT | district=daun-penh")
+        self.assertIn("No verified catalog match", self.client_api.send.call_args.args[1])
+        self.assertIn("Search outside these filters", self.buttons())
+        run.assert_not_called()
+
+    @patch("catalog.bot.run_research")
+    def test_branch_closed_during_research_does_not_send_a_result(self, run):
+        branch = self.add_branch()
+        def close_during_research(*args, **kwargs):
+            Branch.objects.filter(pk=branch.pk).update(closed=True)
+            return research.research(["WAT Chocolate BKK1, #64 Street 360, Phnom Penh"])
+
+        run.side_effect = close_during_research
+        self.message("/start")
+        self.click(self.buttons()["🔎 Find a venue"])
+        self.message("WAT")
+        self.assertIn("no longer available", self.client_api.send.call_args.args[1])
+        self.client_api.attach.assert_not_called()
+
+    @patch("catalog.bot.fetch_photo")
+    def test_rights_changed_during_photo_fetch_prevent_delivery(self, fetch):
+        branch = self.add_branch()
+        photo, _ = add_photo_reference(branch, "https://photos.example/store", "https://photos.example/store.jpg",
+                                       "Initial credit", "https://photos.example/permission", "owner-permission")
+        def change_credit(image_url):
+            PhotoReference.objects.filter(pk=photo.pk).update(credit="Corrected credit")
+            return b"photo"
+
+        fetch.side_effect = change_credit
+        self.message("/images WAT")
+        self.click(next(iter(self.buttons().values())))
+        self.click(next(iter(self.buttons().values())))
+        self.assertIn("no longer approved", self.client_api.send.call_args.args[1])
         self.client_api.attach.assert_not_called()
 
     @patch("catalog.bot.find_images")

@@ -38,6 +38,23 @@ def candidate(number, name, address, *claims, **identity):
 
 @patch.dict(os.environ, ENVIRONMENT, clear=True)
 class OnboardingTests(unittest.TestCase):
+    def test_second_source_must_tie_the_phone_to_the_business_and_branch(self):
+        phone = "+855 10 000 111"
+        label = f"Business phone: {phone}"
+        primary = doc(1, Q_URL, f"{Q}\n{Q_ADDRESS}\n{label}")
+        contact = {"source_id": 1, "channel": "business_phone", "value": phone, "quote": label}
+        model = {"candidates": [candidate(1, Q, Q_ADDRESS, contacts=[contact])]}
+        for other, confirmed in (
+            (f"{Q}\n{Q_ADDRESS}\n{label}", True),
+            (f"{Q}\n{Q_ADDRESS}\nPrivate phone: {phone}", False),
+            (f"{Q}\n{Q_ADDRESS}\nReference: {phone}", False),
+            (f"{Q}\n{Q_ADDRESS}\n#31 Street 51, Phnom Penh · {label}", False),
+        ):
+            with self.subTest(other=other):
+                docs = {1: primary, 2: doc(2, "https://directory.example/q", other)}
+                venue, = onboarding._evidence_groups(model, docs, Q, LOCALITY, onboarding.INFO, ())
+                self.assertEqual(bool(venue["contacts"]), confirmed)
+
     def test_street_163_merges_neighborhood_aliases_only_with_same_branch_evidence(self):
         fixture = json.loads(Q_STREET_163.read_text(encoding="utf-8"))
         docs = {source["id"]: source for source in fixture["sources"]}
@@ -167,6 +184,15 @@ class OnboardingTests(unittest.TestCase):
         same = onboarding._evidence_groups(model, docs, Q, LOCALITY, selection, (11.55713, 104.92546))
         self.assertEqual([venue["address"] for venue in same], [pin.replace(",", ", ") + " · Phnom Penh"])
         self.assertFalse(onboarding._evidence_groups(model, docs, Q, LOCALITY, selection, (11.56, 104.9)))
+        listing = "https://www.google.com/maps/place/Q+Specialty+Coffee/data=!3d11.55713!4d104.92546"
+        with (patch.object(public_pages, "discover", return_value=[Q_URL]),
+              patch.object(public_pages, "read", return_value=left + "\n" + ("Venue information. " * 5)),
+              patch.object(public_pages, "searx", return_value=[]),
+              patch.object(research, "_ask_model", return_value={"candidates": model["candidates"][:1]})):
+            matched, other = onboarding.run([listing + "?utm_source=share", listing.replace("11.55713", "11.56713")],
+                                            LOCALITY, selection)["results"]
+        self.assertEqual(matched["venue"]["mapsUrl"], listing)
+        self.assertEqual(other["status"], "unverified")
 
     def test_optional_fallback_without_agent_and_no_extraction_for_unreadable_pages(self):
         del os.environ["KAPPY_AGENT_REACH_BIN"]

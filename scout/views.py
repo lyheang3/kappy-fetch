@@ -48,7 +48,7 @@ def payload(request):
 
 @require_http_methods(["GET", "POST"])
 def sign_in(request):
-    message = ""
+    message = "Your session has ended. Sign in again to continue." if request.GET.get("expired") == "1" else ""
     if request.method == "POST":
         username = request.POST.get("username", "").strip().lower()[:150]
         if limited("login-ip:" + request.META.get("REMOTE_ADDR", ""), 20, 300) or limited("login-user:" + username, 6, 300):
@@ -100,8 +100,8 @@ def join(request):
 def dashboard(request):
     if not request.user.is_staff:
         return error("Admin access required.", 403)
-    return render(request, "account.html", {"page": "admin", "members": User.objects.order_by("username"),
-                                            "audit": Audit.objects.order_by("-id")[:20]})
+    return render(request, "account.html", {"page": "admin", "members": User.objects.select_related("access").order_by("username"),
+                                            "audit": Audit.objects.select_related("actor").order_by("-id")[:20]})
 
 
 @require_POST

@@ -17,6 +17,16 @@ def photo(number, *, license_name="cc-by-4.0", credit="Fixture Author"):
                            permission_url="https://creativecommons.org/licenses/by/4.0/")
 
 
+class TextOnlyWorkerTests(SimpleTestCase):
+    @patch.dict("sys.modules", {"PIL": None})
+    @patch.object(images, "limited", return_value=False)
+    @patch.object(images, "find_images", return_value=photo(None))
+    def test_missing_optional_decoder_keeps_the_result_text_only(self, find, limited):
+        with patch.object(images, "PublicHTTPSConnection") as connection:
+            self.assertEqual(images.result_photos(VIEWER, VENUE), [])
+            connection.assert_not_called()
+
+
 @patch.object(images, "limited", return_value=False)
 @patch.object(images, "find_images")
 @patch.object(images, "fetch_photo")

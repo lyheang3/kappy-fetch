@@ -135,10 +135,11 @@ systemctl --user stop kappy-scout.service
 systemctl --user start kappy-scout.service
 ```
 
-Choose a new directory for each backup. Stop the web service and any running
-Telegram worker before restoring. Restore checks both service locks, validates
-database integrity, replaces pilot data with the snapshot, and revokes all
-sessions. It discards account changes and history newer
+Choose a new directory for each backup. An uninitialized database cannot be
+backed up. Stop the web service and any running Telegram worker before restoring.
+Restore checks both service locks, the expected pilot tables and database
+integrity. It clears sessions in a temporary copy before restoring the data.
+It discards account changes and history newer
 than the backup: save a fresh backup separately before restoring. Restore a known
 working admin snapshot to recover access. No backup means no verified password
 recovery path; keep the first working-admin backup. Back up before upgrades;

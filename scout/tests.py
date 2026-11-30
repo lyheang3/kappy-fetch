@@ -6,6 +6,7 @@ import os
 import subprocess
 import sys
 import tempfile
+import uuid
 from pathlib import Path
 from unittest.mock import patch
 
@@ -185,6 +186,22 @@ class PilotTests(TestCase):
         self.assertEqual(self.post("/logout", {}, member_client).status_code, 302)
         self.assertEqual(member_client.get("/api/config").status_code, 401)
 
+    def test_revoked_session_cannot_receive_inflight_web_results(self):
+        def revoke_during_lookup(*args):
+            Access.objects.filter(user=self.member).update(generation=uuid.uuid4())
+            return {"mode": "demo", "results": [{"name": "Private result"}], "photos": ["Private photo"]}
+        for path, adapter, data in (
+            ("/api/research", "scout.views.research.research", {"inputs": ["WILD"]}),
+            ("/api/google-photos", "scout.views.google_photos.photos_for_branch", {"name": "WILD", "address": "Street 830"}),
+        ):
+            with self.subTest(path=path):
+                self.sign_in()
+                with patch(adapter, side_effect=revoke_during_lookup):
+                    reply = self.post(path, data)
+                self.assertEqual(reply.status_code, 401)
+                self.assertNotIn(b"Private", reply.content)
+                self.assertEqual(self.client.get("/api/config").status_code, 401)
+
     def test_only_explicitly_approved_scout_accounts_count_as_active(self):
         admin_client = Client(enforce_csrf_checks=True)
         self.sign_in(self.admin, admin_client)
@@ -318,3 +335,13 @@ class PilotTests(TestCase):
                                         capture_output=True, text=True)
                 self.assertNotEqual(result.returncode, 0)
                 self.assertIn(expected, result.stderr)
+            state.chmod(0o700)
+            database = state / "pilot.sqlite3"
+            target = Path(folder) / "absent.sqlite3"
+            database.symlink_to(target)
+            result = subprocess.run([sys.executable, "manage.py", "check"], cwd=root,
+                                    env={**os.environ, "KAPPY_STATE_DIR": str(state)},
+                                    capture_output=True, text=True)
+            self.assertNotEqual(result.returncode, 0)
+            self.assertIn("private regular file", result.stderr)
+            self.assertFalse(target.exists())

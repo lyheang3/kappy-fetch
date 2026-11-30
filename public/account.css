@@ -134,7 +134,6 @@
 .history-empty { padding: clamp(2rem, 6vw, 4rem) var(--panel-gap); border-top: 1px solid var(--line); text-align: center; }
 .history-empty p { margin: .55rem 0 1rem; }
 .invitation-card .invitation-result:not(:empty) { padding: .8rem; border: 1px solid var(--line); border-radius: .5rem; background: var(--tint); color: var(--ink-secondary); font-size: .84rem; }
-.invitation-result { overflow-wrap: anywhere; user-select: all; }
 .invitation-card .invitation-result:empty { display: none; }
 .account-actions .outline-button, .history-panel .outline-button { display: inline-flex; min-height: 2.75rem; align-items: center; }
 .account-actions [data-action="disable"] { color: var(--danger); }
