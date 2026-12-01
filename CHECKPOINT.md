@@ -1,5 +1,38 @@
 # Merchant Scout release checkpoints
 
+## Telegram Maps link recovery and search diagnostics — 2026-12-01, Phnom Penh
+
+The Dell worker was active at the reported search time. Its journal had no
+lookup trace. The exact Q Specialty Coffee short link redirected to a Google
+Maps listing for Street 163, Phnom Penh, with a postcode and no house number.
+SearXNG returned public leads. A direct delivery-page read returned text but
+did not contain an explicit numbered Street 163 address. A Telegram preview
+alone supplies insufficient branch evidence for contacts, walk-in hours, or
+photo permission.
+
+The worker now preserves the submitted Maps selector, reads public pages using
+the street and city, and checks fuller addresses against the original listing.
+The Python worker selects and reads the evidence. Gemini extracts facts from
+the text. Verified contacts and menu appear in the result, and delivery hours
+stay labeled separately from walk-in hours. Stage and count entries in the
+systemd journal cover discovery, reading, extraction, verification, and media.
+The official Google Places details adapter is opt-in. The Dell did not have a
+Places key or policy URLs at inspection. There were no billed provider requests.
+
+| Command | Result |
+| --- | --- |
+| `.venv/bin/python -m unittest discover -s tests -q` | 115 passed, including source conflicts and opt-in Maps details. |
+| `.venv/bin/python manage.py test catalog scout -v 1` | 74 passed with SQLite and disposable PostgreSQL. A simulated paste of the exact Q share sends fixture media before the card. |
+| `.venv/bin/python tests/run_pilot_browser.py` | Pinned Chromium passed authenticated desktop and mobile, PWA, mock Places photos, restart and restore. |
+| `python3 scripts/handoff_preflight.py` and `python3 .agents/skills/kappy-venue-research/scripts/check_batch.py --self-test` | 12 matching workbook keys and 21 evidence cases. |
+| `git diff --check` | Clean. |
+
+Next gate is the exact GitHub main revision passing CI and the Dell worker
+receiving its first valid Telegram poll. After feedback from a private Q search,
+inspect the new journal entries using the commands in [Telegram setup](docs/telegram.md).
+Q's current walk-in hours, public business phone, and an eligible storefront
+photo remain unverified.
+
 ## Private Telegram research on main — 2026-12-01, Phnom Penh
 
 The new flow accepts a venue name or Maps link directly. It offers three

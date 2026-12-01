@@ -1,5 +1,4 @@
 from collections import OrderedDict
-from dataclasses import dataclass
 from html import escape
 import logging
 import re
@@ -20,7 +19,8 @@ from scout.onboarding import (
     EMPTY, FULL, GROUPS, IMAGES, INFO, Selection, maps_pin, photo_branches, site_identity, street_address,
 )
 from scout.telegram_messages import (
-    compact_venue, detail_reply, display_venue, expand_maps_share, format_result, parse_message, plain, venue_reply,
+    card_details, compact_venue, display_venue, expand_maps_share, format_result, maps_details, parse_message, plain,
+    venue_reply,
 )
 from scout.telegram_transport import TelegramError
 from server import RequestProblem, _validate_request
@@ -44,14 +44,20 @@ EXPIRED = "That button expired."
 LOGGER = logging.getLogger(__name__)
 
 
-@dataclass
-class ResultCard:
-    venue: dict
-    selection: Selection
-    maps_url: str
-    photo_source: str = ""
-    message_id: int | None = None
-    detail_id: int | None = None
+def submitted_maps_url(value):
+    """Keep public listing selectors and remove tracking from a Maps destination."""
+    normalized = value if "://" in value else "https://" + value
+    url = research._public_url(normalized)
+    if not url or research.parse_input(url)[0] not in {"maps", "short"}:
+        return ""
+    parts = urlsplit(url)
+    if parts.scheme != "https" or parts.port not in (None, 443):
+        return ""
+    if parts.hostname in research.SHORT_HOSTS:
+        return parts._replace(query="", fragment="").geturl()
+    query = parse_qs(parts.query, max_num_fields=40)
+    selectors = {key: query[key][0] for key in ("api", "q", "query", "query_place_id", "ftid", "cid") if key in query}
+    return parts._replace(query=urlencode(selectors), fragment="").geturl()
 
 
 class CatalogChat:
@@ -148,10 +154,6 @@ class CatalogChat:
                 return True
             return False
 
-        def edit_keyboard(message_id, options=()):
-            if self.active(user, generation):
-                self.client.edit_keyboard(chat_id, message_id, self._buttons(owner, options))
-
         def attach(kind, content, caption="", keyboard=None):
             if self.active(user, generation):
                 if keyboard:
@@ -236,8 +238,6 @@ class CatalogChat:
                     self._discard_choices(owner, group)
                     progress()
                     self._send_photo_result(user, venue, None, send, send_media)
-                elif action.startswith("card-"):
-                    self._card_action(owner, action, data[0], callback, send, edit_keyboard)
                 elif action == "photo" and settings.CATALOG_ENABLED:
                     photo = PhotoReference.objects.filter(pk=data[0], active=True, branch__closed=False).first()
                     if photo:
@@ -303,10 +303,13 @@ class CatalogChat:
                 return True
             return False
         except RequestProblem as exc:
+            LOGGER.info("Telegram search stopped status=%d", exc.status)
             self._home(send, exc.message)
         except DatabaseError:
+            LOGGER.warning("Telegram search stopped reason=database")
             self._home(send, "The catalog is unavailable. Try again shortly.")
         except (ValueError, research.ProviderError):
+            LOGGER.info("Telegram search stopped reason=input_or_provider")
             self._home(send, "Check the venue name or Maps link, then try again.")
         finally:
             if status_id:
@@ -350,8 +353,9 @@ class CatalogChat:
                 self._home(send, "Catalog filters are unavailable. Send the venue without a filter to search public sources.")
                 return
             if compact or mode.fields == IMAGES.fields:
-                self._compact_research(user, [self._resolve_share(user, value)], mode, None, send, send_media, locality,
-                                       progress=progress)
+                listing = self._resolve_share(user, value)
+                self._compact_research(user, [listing], mode, None, send, send_media, locality,
+                                       progress=progress, expanded_share=listing != value)
             else:
                 self._research(user, value, None, mode, send, attach)
             return
@@ -366,8 +370,11 @@ class CatalogChat:
             filters_by_name[label] = key(filter_value.strip(), 80 if label == "district" else 100)
         district = filters_by_name.get("district", "")
         batch = filters_by_name.get("batch", batch)
-        query = self._resolve_share(user, clean(query, 2048))
+        submitted = clean(query, 2048)
+        query = self._resolve_share(user, submitted)
         kind, hint = research.parse_input(query)
+        LOGGER.info("Telegram catalog lookup input_kind=%s photos_only=%s filtered=%s",
+                    kind, mode.fields == IMAGES.fields, bool(batch or district))
         candidates = []
         place_id = ""
         exact_listing = False
@@ -386,9 +393,8 @@ class CatalogChat:
                     candidates = list(found.distinct()[:1])
                     exact_listing = bool(candidates)
         if not candidates:
-            if kind == "unsupported" or kind == "short" and not hint:
-                send("Send a venue name and street, or a full Maps link with a venue name.",
-                     [("Try again", "prompt", (mode, batch, compact)), BACK, CANCEL])
+            if kind == "unsupported" or kind == "short" and not hint and not self._can_lookup_id(query):
+                self._send_with_maps(send, "Send a venue name and street, or a full Maps link with a venue name.", query)
                 return
             if not pin and not place_id:
                 name, separator, address = hint.partition(",")
@@ -403,12 +409,15 @@ class CatalogChat:
                                   and (not marker or street_address(row.address) == marker
                                        and research._address_matches(address, row.address, row.name))]
         if compact and len(candidates) == 1:
+            LOGGER.info("Telegram catalog outcome=selected")
             candidate = candidates[0]
             self._branch(user, candidate.pk, mode, send, attach, send_media, progress=progress, locality=locality,
                          listing=query if exact_listing and pin and kind == "maps" else None)
             return
         if compact and not candidates and not (batch or district):
-            self._compact_research(user, [query], mode, None, send, send_media, locality, progress=progress)
+            LOGGER.info("Telegram catalog outcome=public_fallback")
+            self._compact_research(user, [query], mode, None, send, send_media, locality,
+                                   progress=progress, expanded_share=query != submitted)
             return
         group = object()
         actions = [(f"{plain(row.name, 36)} · {plain(row.address, 41)}",
@@ -419,6 +428,7 @@ class CatalogChat:
         actions.extend([BACK, CANCEL])
         summary = ("Choose a venue by name and address." if candidates else
                    "No verified catalog match in these filters." if batch or district else "No verified catalog match.")
+        LOGGER.info("Telegram catalog outcome=choice candidates=%d", len(candidates))
         send(summary + (f" Batch: {batch}." if batch else ""), actions)
 
     @staticmethod
@@ -430,7 +440,9 @@ class CatalogChat:
             return value
         if limited(f"maps-share:{user.pk}", 10) or limited("maps-share-global", 40, 3600):
             raise RequestProblem(429, "Share-link limit reached. Send the venue name or a full Maps link.")
-        return expand_maps_share(value)
+        resolved = expand_maps_share(value)
+        LOGGER.info("Telegram Maps share outcome=%s", "resolved" if resolved != value else "unresolved")
+        return resolved
 
     def _branch(self, user, branch_id, mode, send, attach, send_media=None, *, progress=None,
                 locality="Phnom Penh", listing=None):
@@ -446,11 +458,16 @@ class CatalogChat:
         else:
             self._research(user, query, branch, mode, send, attach)
 
-    def _compact_research(self, user, inputs, requested, branch, send, send_media, locality="Phnom Penh", *, progress=None):
+    def _compact_research(self, user, inputs, requested, branch, send, send_media, locality="Phnom Penh", *,
+                          progress=None, expanded_share=False):
         inputs, locality = _validate_request({"inputs": inputs, "locality": locality}, research.MAX_BATCH)
-        if len(inputs) == 1 and not branch and research.parse_input(inputs[0])[0] in ("unsupported", "short"):
-            self._home(send, "Send a venue name or a full Google Maps link that includes its name.")
-            return
+        LOGGER.info("Telegram lookup started inputs=%d photos_only=%s catalog_branch=%s",
+                    len(inputs), requested.fields == IMAGES.fields, bool(branch))
+        if len(inputs) == 1 and not branch:
+            kind = research.parse_input(inputs[0])[0]
+            if kind in ("unsupported", "short") and not (kind == "short" and self._can_lookup_id(inputs[0])):
+                self._send_with_maps(send, "Send a venue name or a full Google Maps link that includes its name.", inputs[0])
+                return
         if progress:
             progress()
         if requested.fields == IMAGES.fields:
@@ -466,6 +483,7 @@ class CatalogChat:
                     venues = photo_branches(query, locality)
                     if branch:
                         venues = [venue for venue in venues if self._same_branch(branch, venue)]
+                LOGGER.info("Telegram photo identity candidates=%d", len(venues))
                 if len(venues) > 1:
                     group = object()
                     send("Choose the exact venue address.", [
@@ -473,11 +491,10 @@ class CatalogChat:
                         for row in venues[:8]
                     ] + [BACK, CANCEL])
                 elif venues:
-                    self._send_photo_result(user, venues[0], branch, send, send_media)
-                elif branch or street_address(research.parse_input(query)[1]):
-                    send(NO_PHOTO, [FIND])
+                    self._send_photo_result(user, venues[0], branch, send, send_media, query)
                 else:
-                    send("I couldn’t verify the branch. Send its name and street address.", [FIND])
+                    self._send_with_maps(send, "I couldn’t verify the branch for photos.", query,
+                                         research_locality=locality)
             return
         result = run_research(user, inputs, locality, selection=requested,
                               **({"progress": lambda: progress(True)} if progress else {}))
@@ -485,6 +502,9 @@ class CatalogChat:
             self._home(send, "This branch is no longer available.")
             return
         for index, row in enumerate(result["results"]):
+            query = row.get("input") or inputs[index]
+            LOGGER.info("Telegram research outcome=%s", row["status"] if row["status"] in {
+                "matched", "ambiguous", "unverified"} else "other")
             if index:
                 time.sleep(1)
             if row["status"] == "ambiguous":
@@ -493,21 +513,34 @@ class CatalogChat:
                             "web", (item["query"], requested, locality, group)) for item in row["candidates"][:8]]
                 send("Several branches match. Choose an address.", [*choices, BACK, CANCEL])
             elif row["status"] != "matched":
-                if branch and not maps_pin(row.get("input") or inputs[0]):
+                if branch and not maps_pin(query):
                     venue = {"name": branch.name, "address": branch.address, "category": branch.category,
                              "fields": [], "contacts": []}
-                    self._result_card(user, venue, locality, result["mode"], requested, branch, send, send_media)
+                    self._result_card(user, venue, locality, result["mode"], requested, branch, send, send_media, query)
+                elif result["mode"] == "live" and (place := self._google_details(
+                        user, query, locality, expanded_share=expanded_share)):
+                    self._google_card(place, requested, send, query)
                 else:
-                    self._home(send, format_result({**result, "results": [row]}, locality, requested)[0])
+                    self._send_with_maps(send, format_result({**result, "results": [row]}, locality, requested)[0], query)
             elif branch and not self._same_branch(branch, row["venue"]):
                 self._home(send, "Research matched a different branch. Try the exact Maps link.")
             else:
-                self._result_card(user, row["venue"], locality, result["mode"], requested, branch, send, send_media)
+                self._result_card(user, row["venue"], locality, result["mode"], requested, branch, send, send_media, query)
 
-    def _send_photo_result(self, user, venue, branch, send, send_media):
+    @staticmethod
+    def _send_with_maps(send, text, query, *, research_locality=""):
+        options = [FIND]
+        if maps_url := submitted_maps_url(query):
+            options.insert(0, ("Open submitted Google Maps link", "url", maps_url))
+        if research_locality and research.parse_input(query)[0] in {"name", "maps"}:
+            options[0:0] = [("Research this venue", "web", (query, FULL, research_locality, object()))]
+        send(text, options)
+
+    def _send_photo_result(self, user, venue, branch, send, send_media, query=""):
         sources = self._photos(user, venue, branch, send_media)
         if not sources:
-            send(NO_PHOTO if sources is not None else "I couldn’t send the verified photos. Try again later.", [FIND])
+            self._send_with_maps(send, NO_PHOTO if sources is not None
+                                 else "I couldn’t send the verified photos. Try again later.", query)
 
     @staticmethod
     def _photos(user, venue, branch, send_media):
@@ -526,6 +559,7 @@ class CatalogChat:
                 media.append((photo["content"], caption))
             if media and not send_media(media):
                 return None
+            LOGGER.info("Telegram photo outcome=%s count=%d", "sent" if media else "none_eligible", len(media))
             return {photo["source_url"] for photo in photos}
         except (ValueError, DatabaseError, research.ProviderError, TelegramError) as exc:
             if isinstance(exc, TelegramError) and exc.status in {401, 403, 409, 429}:
@@ -533,7 +567,53 @@ class CatalogChat:
             LOGGER.warning("Result photo preparation or delivery failed (%s).", type(exc).__name__)
             return None
 
-    def _result_card(self, user, venue, locality, mode, selection, branch, send, send_media):
+    @staticmethod
+    def _can_lookup_id(query):
+        url = submitted_maps_url(query)
+        return bool(google_photos.details_enabled() and parse_qs(urlsplit(url).query).get("query_place_id"))
+
+    @staticmethod
+    def _google_details(user, query, locality, venue=None, branch=None, *, expanded_share=False):
+        if not google_photos.details_enabled():
+            return None
+        url = submitted_maps_url(query)
+        _, hint = research.parse_input(query)
+        params = parse_qs(urlsplit(url).query)
+        place_id = (params.get("query_place_id") or [branch.place_id if branch else ""])[0]
+        if not url and not venue:
+            return None
+        name, _, street = hint.partition(",")
+        if venue:
+            name = venue["name"]
+            street = venue.get("branchAddress") or venue["address"]
+        pin = maps_pin(query)
+        if not (place_id or pin or (name and street.strip())):
+            return None
+        if limited(f"photos:{user.pk}", 5) or limited("photos-global", 20, 3600):
+            LOGGER.info("Telegram Places details outcome=quota")
+            return None
+        address = street.strip()
+        if address and locality and not research._contains(address, locality):
+            address += ", " + locality
+        place = google_photos.details_for_branch(name.strip(), address, place_id=place_id, pin=pin,
+                                               allow_street_postcode=expanded_share)
+        LOGGER.info("Telegram Places details outcome=%s", "matched" if place else "no_exact_match_or_unavailable")
+        return place
+
+    def _google_card(self, place, selection, send, query):
+        lines, links = maps_details(place, selection)
+        options = self._link_options(links)
+        if url := place.get("mapsUrl") or submitted_maps_url(query):
+            options.insert(0, ("Open Google Maps", "url", url))
+        if "images" in selection.fields:
+            lines.extend(("", NO_PHOTO))
+        send("\n".join(lines), [*options, FIND])
+
+    @staticmethod
+    def _link_options(links):
+        return [(button["text"], "url", button["url"]) for button in links]
+
+    def _result_card(self, user, venue, locality, mode, selection, branch, send, send_media, query=""):
         address = venue["address"]
         place_id = branch.place_id if branch else ""
         maps_url = research._map_url(f"{venue['name']}, {address}")
@@ -541,54 +621,30 @@ class CatalogChat:
             maps_url += "&" + urlencode({"query_place_id": place_id})
         elif (verified_url := research._public_url(venue.get("mapsUrl"))) and research.parse_input(verified_url)[0] == "maps":
             maps_url = verified_url
+        place = self._google_details(user, query, locality, venue, branch) if mode == "live" else None
         rating = None
-        if (mode == "live" and google_photos.rating_enabled()
+        if (mode == "live" and not google_photos.details_enabled() and google_photos.rating_enabled()
                 and not limited(f"photos:{user.pk}", 5) and not limited("photos-global", 20, 3600)):
             rating = google_photos.rating_for_branch(venue["name"], venue.get("branchAddress") or address, place_id)
             if rating and rating["mapsUrl"]:
                 maps_url = rating["mapsUrl"]
-        last_sources = (self._photos(user, venue, branch, send_media) or set()) if "images" in selection.fields else set()
-        photo_source = next((url for item in venue.get("photos", ())
-                             if (url := research._public_url(item.get("sourceUrl")))
-                             and url.startswith("https://") and url not in last_sources), "")
-        card = ResultCard(venue, selection, maps_url, photo_source)
-        card.message_id = send(compact_venue(venue, locality, mode, rating=rating, selection=selection),
-                               self._card_options(card))
-
-    @staticmethod
-    def _card_options(card, expanded=False):
-        options = [("Open Google Maps", "url", card.maps_url)]
-        if expanded:
-            options += [("Contacts", "card-contacts", (card,)), ("Menu", "card-menu", (card,)),
-                        ("Other details", "card-details", (card,)),
-                        ("Back", "card-close", (card,))]
-        else:
-            options.append(("More", "card-open", (card,)))
-        options.append(FIND)
-        if card.photo_source:
-            options.append(("Photo source", "url", card.photo_source))
-        return options
-
-    def _card_action(self, owner, action, card, callback, send, edit_keyboard):
-        expected = card.detail_id if action == "card-back" else card.message_id
-        if not expected or callback["message"].get("message_id") != expected:
-            self._home(send, EXPIRED)
-            return
-        self._discard_choices(owner, card)
-        try:
-            if action in ("card-contacts", "card-menu", "card-details"):
-                message, keyboard = detail_reply(card.venue, action.removeprefix("card-"), card.selection)
-                edit_keyboard(card.message_id, [("Open Google Maps", "url", card.maps_url)])
-                detail_links = [(button["text"], "url", button["url"]) for row in keyboard for button in row]
-                card.detail_id = send(message, [*detail_links, ("Back", "card-back", (card,))])
-            else:
-                if action == "card-back":
-                    edit_keyboard(card.detail_id)
-                edit_keyboard(card.message_id, self._card_options(card, expanded=action != "card-close"))
-        except TelegramError as exc:
-            if exc.status != 400:
-                raise
-            self._home(send, EXPIRED)
+        if place and place.get("mapsUrl"):
+            maps_url = place["mapsUrl"]
+        details, links = card_details(venue, selection)
+        text = [compact_venue(venue, locality, mode, rating=rating, selection=selection), *details]
+        if place:
+            google_lines, google_links = maps_details(place, selection, include_identity=False)
+            text.extend(("", *google_lines))
+            links.extend(google_links)
+        if "images" in selection.fields:
+            sources = self._photos(user, venue, branch, send_media)
+            if not sources:
+                text.extend(("", NO_PHOTO if sources is not None else "I couldn’t send the verified photos."))
+        options = [("Open Google Maps", "url", maps_url), *self._link_options(links), FIND]
+        if (original := submitted_maps_url(query)) and original != maps_url and not (
+                place or place_id or urlsplit(maps_url).path.startswith("/maps/place/")):
+            options.insert(1, ("Open submitted Google Maps link", "url", original))
+        send("\n".join(text), options)
 
     def _research(self, user, query, branch, requested, send, attach):
         result = run_research(user, [query], "Phnom Penh", selection=requested)

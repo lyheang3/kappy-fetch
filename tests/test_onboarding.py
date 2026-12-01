@@ -11,6 +11,8 @@ from scout.telegram_messages import format_result
 
 LOCALITY = "Phnom Penh"
 Q = "Q Specialty Coffee"
+Q_MAP = ("https://maps.google.com/?q=Q+Specialty+Coffee,+St+163,+Phnom+Penh+120110"
+         "&ftid=0x310951307e9a7f63:0x8e7013d26be89f39")
 Q_ADDRESS = "#22 Street 240, Daun Penh, Phnom Penh"
 Q_ALIAS = "22 St 240, Chaktomuk, Phnom Penh"
 Q_URL = "https://q.example/shop"
@@ -297,6 +299,74 @@ class OnboardingTests(unittest.TestCase):
             self.assertEqual(onboarding.photo_branches(link.replace("11.55713", "11.56713"), LOCALITY), [])
             extract.assert_not_called()
 
+    def test_screenshot_maps_street_query_matches_numbered_address_and_delivery_menu(self):
+        address = "#279 Street 163, Tuol Tom Poung, Phnom Penh"
+        menu_url = "https://www.foodpanda.com.kh/en/restaurant/sgrd/q-specialty-coffee-ttp"
+        directory = "https://directory.example/q"
+        second_report = "https://visitor.example/q"
+        delivery_hours = "Delivery hours: 09:00–16:00"
+        walk_in_hours = "Opening hours: 07:00–16:00"
+        venue_page = f"{Q}\n{address}\n"
+        bodies = {
+            menu_url: venue_page + f"Delivery menu and prices\n{MENU}\n{delivery_hours}\n",
+            directory: venue_page + walk_in_hours,
+            second_report: venue_page + HOURS,
+        }
+        extraction = {"candidates": [candidate(1, Q, address,
+                      claim(1, "menu_items", "Flat white", MENU),
+                      claim(1, "price_examples", "$3.50", MENU),
+                      claim(1, "delivery_hours", "09:00–16:00", delivery_hours),
+                      claim(1, "regular_hours", "09:00–16:00", delivery_hours),
+                      claim(2, "regular_hours", "07:00–16:00", walk_in_hours),
+                      claim(3, "regular_hours", "07:00–18:00", HOURS))]}
+        with (patch.object(public_pages, "discover", side_effect=[list(bodies), [menu_url]]) as discover,
+              patch.object(public_pages, "read", side_effect=lambda url, _: bodies[url] + "Provided venue evidence. " * 6),
+              patch.object(public_pages, "searx", return_value=[]),
+              patch.object(research, "_ask_model", return_value=extraction),
+              self.assertLogs("scout.onboarding", level="INFO") as logs):
+            row, = onboarding.run([Q_MAP], LOCALITY, onboarding.INFO)["results"]
+        self.assertEqual(row["status"], "matched")
+        self.assertEqual(discover.call_args_list[0].args[0], f"{Q}, St 163, Phnom Penh")
+        venue = row["venue"]
+        self.assertEqual(venue["address"], address)
+        self.assertEqual({field["label"]: field["value"] for field in venue["fields"]},
+                         {"Featured items": "Flat white", "Price examples": "$3.50",
+                          "Delivery hours": "09:00–16:00"})
+        event_text = "\n".join(logs.output)
+        self.assertIn("attempted=3 readable=3", event_text)
+        self.assertIn("candidates=1 matches=1", event_text)
+        self.assertIn("venue_lookup_matched fields=3 contacts=0", event_text)
+        for private in (Q, address, "foodpanda", "https:", "configured-gemini", HOURS):
+            self.assertNotIn(private, event_text)
+
+    def test_street_only_qualifier_does_not_merge_independent_houses_or_accept_wrong_location(self):
+        _, query = research.parse_input(Q_MAP)
+        candidates = (
+            (Q, "#279 Street 163, Phnom Penh"),
+            (Q, "#281 Street 163, Phnom Penh 120110"),
+            (Q, "#279 Street 164, Phnom Penh"),
+            (Q, "#279 Street 163, Battambang"),
+            (Q, "#279 Street 163, Phnom Penh 120111"),
+            ("R Specialty Coffee", "#279 Street 163, Phnom Penh"),
+        )
+        docs = {source: doc(source, f"https://directory.example/{source}", f"{name}\n{address}")
+                for source, (name, address) in enumerate(candidates, 1)}
+        model = {"candidates": [candidate(source, *values) for source, values in enumerate(candidates, 1)]}
+        venues = onboarding._evidence_groups(model, docs, query, LOCALITY, onboarding.INFO, ())
+        self.assertEqual([venue["address"] for venue in venues], [address for _, address in candidates[:2]])
+
+    def test_photos_only_matches_street_from_same_maps_link(self):
+        address = "#279 Street 163, Phnom Penh"
+        sources = [Q_URL, "https://directory.example/q", CUP_URL]
+        bodies = dict(zip(sources, (f"{Q}\n{address}", f"{Q}\n279 St 163, Phnom Penh",
+                                    f"{Q}\n#281 Street 164, Phnom Penh")))
+        with (patch.object(public_pages, "discover", return_value=sources) as discover,
+              patch.object(public_pages, "read", side_effect=lambda url, _: bodies[url]),
+              patch.object(research, "_ask_model") as extract):
+            self.assertEqual(onboarding.photo_branches(Q_MAP, LOCALITY), [{"name": Q, "address": address}])
+            self.assertIn("St 163", discover.call_args.args[0])
+            extract.assert_not_called()
+
     def test_second_pass_upgrades_reported_walk_in_with_official_quote(self):
         reported = "https://directory.example/q"
         body = f"{Q}\n{Q_ADDRESS}\n{HOURS}\n" + "Venue information. " * 6
@@ -314,19 +384,25 @@ class OnboardingTests(unittest.TestCase):
         self.assertIn("#22 Street 240", discover.call_args.args[0])
         self.assertEqual(row["venue"]["fields"][0]["status"], "official")
 
-    def test_full_with_official_walk_in_does_not_search_for_missing_optional_fields(self):
+    def test_full_with_official_walk_in_searches_once_for_missing_contact_and_menu(self):
         body = f"{Q}\n{Q_ADDRESS}\n{HOURS}\n" + "Venue information. " * 6
-        extraction = {"candidates": [candidate(1, Q, Q_ADDRESS, claim(1, "regular_hours", "07:00–18:00", HOURS))]}
+        menu_page = f"{Q}\n{Q_ADDRESS}\n{MENU}\n" + "Menu for this location. " * 6
+        extraction = [{"candidates": [candidate(source, Q, Q_ADDRESS, item)]} for source, item in (
+            (1, claim(1, "regular_hours", "07:00–18:00", HOURS)), (2, claim(2, "price_examples", "$3.50", MENU)))]
         progress = Mock()
         with (patch.dict(os.environ, {"KAPPY_OFFICIAL_DOMAINS": "q.example"}),
-              patch.object(public_pages, "discover", return_value=[Q_URL]) as discover,
-              patch.object(public_pages, "read", return_value=body),
-              patch.object(research, "_ask_model", return_value=extraction) as model):
+              patch.object(public_pages, "discover", side_effect=[[Q_URL], [Q_MENU]]) as discover,
+              patch.object(public_pages, "searx", return_value=[]),
+              patch.object(public_pages, "read", side_effect=[body, menu_page]),
+              patch.object(research, "_ask_model", side_effect=extraction) as model):
             row, = onboarding.run([Q], LOCALITY, onboarding.FULL, progress=progress)["results"]
         self.assertEqual(row["status"], "matched")
-        discover.assert_called_once()
-        model.assert_called_once()
-        progress.assert_not_called()
+        self.assertEqual(discover.call_count, 2)
+        self.assertEqual(model.call_count, 2)
+        self.assertIn("Menu and prices Business contact", discover.call_args.args[0])
+        self.assertNotIn("Hours", discover.call_args.args[0])
+        self.assertEqual([field["value"] for field in row["venue"]["fields"]], ["07:00–18:00", "$3.50"])
+        progress.assert_called_once_with()
 
     def test_denied_search_is_not_retried_in_same_batch(self):
         denied = research.ProviderError("Configured provider is rate limited")

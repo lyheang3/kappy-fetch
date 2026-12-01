@@ -135,3 +135,136 @@ class Photos(unittest.TestCase):
                 finally:
                     app.shutdown()
                     worker.join(2)
+
+
+@patch.dict(os.environ, {**CFG, "KAPPY_TELEGRAM_GOOGLE_DETAILS": "1"}, clear=True)
+class Details(unittest.TestCase):
+    def test_disabled_or_insufficient_identity_does_not_call_places(self):
+        with patch.object(gp, "_request") as request:
+            for flag, terms in (("0", CFG["KAPPY_GOOGLE_TERMS_URL"]), ("1", ""), ("1", "https://127.0.0.1/terms")):
+                with patch.dict(os.environ, {"KAPPY_TELEGRAM_GOOGLE_DETAILS": flag, "KAPPY_GOOGLE_TERMS_URL": terms}):
+                    self.assertFalse(gp.details_enabled())
+                    self.assertIsNone(gp.details_for_branch(NAME, ADDRESS))
+            self.assertIsNone(gp.details_for_branch(NAME, "Street 163, Phnom Penh"))
+            self.assertIsNone(gp.details_for_branch(NAME, place_id="id/../../other"))
+            self.assertIsNone(gp.details_for_branch(NAME, pin=(float("nan"), 104.0)))
+            request.assert_not_called()
+
+    def test_exact_place_id_uses_one_masked_detail_call_and_returns_attributed_fields(self):
+        branch = {
+            **place(), "businessStatus": "OPERATIONAL", "rating": 4.6, "userRatingCount": 40,
+            "priceLevel": "PRICE_LEVEL_MODERATE", "primaryTypeDisplayName": {"text": "Cafe"},
+            "regularOpeningHours": {"weekdayDescriptions": ["Monday: 8:00 AM – 6:00 PM"]},
+            "internationalPhoneNumber": "+855 12 345 678", "websiteUri": "https://venue.example/",
+            "attributions": [{"provider": "Example provider", "providerUri": "https://provider.example"}],
+        }
+        with patch.object(gp, "_request", return_value=branch) as request:
+            result = gp.details_for_branch("", place_id="DEMO_BRANCH_A")
+        request.assert_called_once()
+        url, key = request.call_args.args
+        self.assertEqual(url, "https://places.googleapis.com/v1/places/DEMO_BRANCH_A?languageCode=en&regionCode=KH")
+        self.assertEqual(key, KEY)
+        mask = request.call_args.kwargs["mask"]
+        self.assertIn("regularOpeningHours.weekdayDescriptions", mask)
+        self.assertNotIn("photos", mask)
+        self.assertNotIn("reviews", mask)
+        self.assertEqual(result["phone"], "+855 12 345 678")
+        self.assertEqual(result["hours"], ["Monday: 8:00 AM – 6:00 PM"])
+        self.assertEqual(result["ratingCount"], 40)
+        self.assertEqual(result["businessStatus"], "OPERATIONAL")
+        self.assertEqual(result["priceLevel"], "PRICE_LEVEL_MODERATE")
+        self.assertEqual(result["category"], "Cafe")
+        self.assertEqual(result["website"], "https://venue.example/")
+        self.assertEqual(result["attributions"], [{"name": "Example provider", "url": "https://provider.example"}])
+        self.assertEqual(result["termsUrl"], CFG["KAPPY_GOOGLE_TERMS_URL"])
+        self.assertEqual(result["privacyUrl"], CFG["KAPPY_GOOGLE_PRIVACY_URL"])
+        self.assertIn("query_place_id=DEMO_BRANCH_A", result["mapsUrl"])
+        self.assertNotIn("photos", result)
+        self.assertNotIn(KEY, json.dumps(result))
+
+    def test_id_lookup_rejects_conflicting_identity_and_handles_provider_failure(self):
+        with patch.object(gp, "_request", return_value=place("WRONG_BRANCH")) as request:
+            self.assertIsNone(gp.details_for_branch(NAME, ADDRESS, place_id="DEMO_BRANCH_A"))
+            request.return_value = place(venue_name="Another Venue")
+            self.assertIsNone(gp.details_for_branch(NAME, ADDRESS, place_id="DEMO_BRANCH_A"))
+            request.return_value = place()
+            self.assertIsNone(gp.details_for_branch(NAME, "66 Street 360, Phnom Penh", place_id="DEMO_BRANCH_A"))
+            request.side_effect = gp.PlacesError("Unavailable")
+            self.assertIsNone(gp.details_for_branch(NAME, ADDRESS, place_id="DEMO_BRANCH_A"))
+
+    def test_text_search_never_chooses_first_same_name_or_exact_match(self):
+        other = place("OTHER_BRANCH", NAME, "200 Street 360, Phnom Penh")
+        with patch.object(gp, "_request", return_value={"places": [other, place()]}) as request:
+            self.assertEqual(gp.details_for_branch(NAME, ADDRESS)["id"], "DEMO_BRANCH_A")
+            self.assertEqual(request.call_args.args[0], gp.SEARCH_URL)
+            self.assertIn("places.regularOpeningHours.weekdayDescriptions", request.call_args.args[3])
+            request.return_value = {"places": [place("DUPLICATE_BRANCH"), place()]}
+            self.assertIsNone(gp.details_for_branch(NAME, ADDRESS))
+
+    def test_exact_listing_pin_resolves_numbered_street_without_house_number(self):
+        name = "Q Specialty Coffee"
+        address = "Street 163, Phnom Penh 120110, Cambodia"
+        pin = (11.5501, 104.9201)
+        nearby = {"latitude": pin[0] + 0.00003, "longitude": pin[1]}
+        fit = {**place("Q_LISTING", name, address), "location": nearby}
+        wrong_name = {**place("WRONG_CAFE", "CUP Specialty Coffee", address), "location": nearby}
+        different_pin = {**place("WRONG_PIN", name, address), "location": {**nearby, "latitude": 11.553}}
+        with patch.object(gp, "_request", return_value={"places": [wrong_name, different_pin, fit]}) as request:
+            self.assertEqual(gp.details_for_branch(name, address, pin=pin)["id"], "Q_LISTING")
+            self.assertEqual(request.call_args.args[2]["locationBias"]["circle"]["radius"], 50)
+            self.assertIn("places.location", request.call_args.args[3])
+            self.assertIsNone(gp.details_for_branch(name, "Street 153, Phnom Penh", pin=pin))
+            request.return_value = {"places": [fit, {**fit, "id": "DUPLICATE_LISTING"}]}
+            self.assertIsNone(gp.details_for_branch(name, address, pin=pin))
+
+    def test_verified_maps_label_requires_explicit_opt_in_and_exact_street_city_postcode(self):
+        name = "Q Specialty Coffee"
+        address = "St 163, Phnom Penh 120110, Cambodia"
+        exact = place("Q_LISTING", name, "163 Street, Phnom Penh, Cambodia")
+        exact["postalAddress"] = {"postalCode": "120110"}
+        other = place("OTHER_LISTING", name, "Street 163, Phnom Penh 120111, Cambodia")
+        with patch.object(gp, "_request", return_value={"places": [other, exact]}) as request:
+            self.assertIsNone(gp.details_for_branch(name, address))
+            for incomplete in ("St 163, Phnom Penh", "St 163, 120110, Cambodia", "Phnom Penh 120110"):
+                self.assertIsNone(gp.details_for_branch(name, incomplete, allow_street_postcode=True))
+            request.assert_not_called()
+            result = gp.details_for_branch(name, address, allow_street_postcode=True)
+            self.assertEqual(result["id"], "Q_LISTING")
+            request.assert_called_once()
+            self.assertIn("places.postalAddress.postalCode", request.call_args.args[3])
+            self.assertIn("nextPageToken", request.call_args.args[3].split(","))
+
+    def test_verified_maps_label_abstains_on_missing_evidence_or_possible_duplicate(self):
+        name = "Q Specialty Coffee"
+        address = "St 163, Phnom Penh 120110, Cambodia"
+        exact = place("Q_LISTING", name, address)
+        unresolved = place("OTHER_LISTING", name, "St 163, Phnom Penh, Cambodia")
+        examples = (
+            {"places": [unresolved]},
+            {"places": [exact, unresolved]},
+            {"places": [exact, {**unresolved, "formattedAddress": address}]},
+            {"places": [exact, {**unresolved, "formattedAddress": "St 163, 120110, Cambodia"}]},
+            {"places": [exact, {**unresolved, "displayName": {"text": name + " Cafe"}}]},
+            {"places": [exact], "nextPageToken": "MORE_RESULTS"},
+            {"places": [place("Q_LISTING", name, "St 163, Siem Reap 120110, Cambodia")]},
+            {"places": [place("Q_LISTING", name, "St 162, Phnom Penh 120110, Cambodia")]},
+            {"places": [place("Q_LISTING", name + " Cafe", address)]},
+            {"places": [{**exact, "postalAddress": {"postalCode": "120111"}}]},
+        )
+        with patch.object(gp, "_request", side_effect=examples):
+            for example in examples:
+                with self.subTest(example=example):
+                    self.assertIsNone(gp.details_for_branch(name, address, allow_street_postcode=True))
+
+    def test_details_omit_malformed_values_and_require_reported_attribution(self):
+        branch = {
+            **place(), "googleMapsUri": "https://www.google.com/search?q=wrong", "rating": float("nan"),
+            "websiteUri": "https://127.0.0.1/private", "internationalPhoneNumber": "tel:bad",
+            "regularOpeningHours": {"weekdayDescriptions": ["", "Monday: Closed"]}, "businessStatus": "UNKNOWN",
+        }
+        with patch.object(gp, "_request", return_value=branch) as request:
+            result = gp.details_for_branch(NAME, place_id="DEMO_BRANCH_A")
+            self.assertEqual(set(result), {"id", "name", "address", "mapsUrl", "attributions", "termsUrl", "privacyUrl"})
+            self.assertTrue(result["mapsUrl"].startswith("https://www.google.com/maps/search/"))
+            request.return_value = {**branch, "attributions": [{"providerUri": "https://provider.example"}]}
+            self.assertIsNone(gp.details_for_branch(NAME, place_id="DEMO_BRANCH_A"))

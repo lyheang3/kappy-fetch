@@ -1,16 +1,19 @@
 import os
 import unittest
+from copy import deepcopy
 from unittest.mock import MagicMock, patch
 
 from research import research
 from scout.onboarding import EMPTY, Selection, UNREADABLE_MAP
-from scout.telegram_messages import HELP, compact_venue, detail_reply, expand_maps_share, format_result, parse_message
+from scout.telegram_messages import (
+    HELP, card_details, compact_venue, expand_maps_share, format_result, maps_details, parse_message,
+)
 
 
 @patch.dict(os.environ, {}, clear=True)
 class TelegramMessageTests(unittest.TestCase):
     def test_compact_card_keeps_walk_in_and_attributed_rating_separate(self):
-        venue = research(["WILD Phnom Penh"])["results"][0]["venue"]
+        venue = deepcopy(research(["WILD Phnom Penh"])["results"][0]["venue"])
         rating = {"rating": 4.5, "attributions": [{"name": "Example provider"}]}
         text = compact_venue(venue, "Phnom Penh", "live", rating)
         self.assertIn(f"📍 {venue['address']}\nWalk-in · 08:00–23:30", text)
@@ -23,21 +26,80 @@ class TelegramMessageTests(unittest.TestCase):
             self.assertNotIn("Walk-in", compact_venue(venue, "Phnom Penh", "live"))
         self.assertNotIn("⭐", compact_venue(venue, "Phnom Penh", "live", {"rating": 6}))
 
-    def test_detail_replies_use_labels_for_verified_links_and_short_empty_state(self):
-        venue = research(["WILD Phnom Penh"])["results"][0]["venue"]
+    def test_main_card_omits_empty_menu_and_unverified_contacts(self):
+        venue = deepcopy(research(["WILD Phnom Penh"])["results"][0]["venue"])
+        venue.update(sources=[], contacts=[{**venue["contacts"][0], "value": "+855 12 345 678", "sourceUrl": ""}])
+        rows, links = card_details(venue)
+        self.assertFalse(any("Menu" in line or "345 678" in line or "No verified" in line for line in rows))
+        self.assertEqual([button["text"] for button in links], ["Venue website"])
+
+    def test_main_card_includes_verified_contacts_menu_and_useful_details(self):
+        venue = deepcopy(research(["WILD Phnom Penh"])["results"][0]["venue"])
         venue["socialProfiles"] = [{"url": "https://www.instagram.com/wildphnompenh/"},
                                    {"url": "https://instagram.com.evil.example/wildphnompenh"}]
-        contacts, buttons = detail_reply(venue, "contacts")
-        self.assertIn("Reservations · +855 61 475 249", contacts)
-        self.assertEqual(buttons, [[{"text": "Instagram", "url": "https://www.instagram.com/wildphnompenh"}]])
-        self.assertEqual(detail_reply(venue, "menu"), ("No verified menu found.", []))
-        venue["fields"].append({"label": "Featured items", "status": "official", "value": "Spring rolls",
-                                "sourceUrl": "https://wild-restaurants.com/phnom-penh/menu/"})
-        menu, buttons = detail_reply(venue, "menu")
-        self.assertIn("Spring rolls", menu)
-        self.assertNotIn("https://", menu)
-        self.assertEqual(buttons, [[{"text": "Menu source", "url": "https://wild-restaurants.com/phnom-penh/menu/"}]])
-        self.assertEqual(detail_reply(venue, "contacts", Selection(("hours",))), ("No verified business contacts.", []))
+        venue["fields"].extend([
+            {"label": "Featured items", "status": "official", "value": "Spring rolls",
+             "sourceUrl": "https://wild-restaurants.com/phnom-penh/menu/"},
+            {"label": "Price examples", "status": "conflicting", "value": "Unsupported price",
+             "sourceUrl": "https://example.org/menu"},
+        ])
+        rows, links = card_details(venue)
+        self.assertIn("Reservations · +855 61 475 249", rows)
+        self.assertIn("Menu · Spring rolls", rows)
+        self.assertTrue(any(row.startswith("Kitchen hours · Daily") for row in rows))
+        self.assertFalse(any(row.startswith("Pet policy") for row in rows))
+        self.assertNotIn("Unsupported price", "\n".join(rows))
+        self.assertNotIn("https://", "\n".join(rows))
+        self.assertEqual([link["text"] for link in links], ["Instagram", "Menu source", "Venue website"])
+        rows, links = card_details(venue, Selection(("hours",)))
+        self.assertEqual(links, [])
+        self.assertFalse(any("Reservations" in row or "Menu" in row for row in rows))
+
+    def test_main_card_uses_first_party_menu_link_without_featured_items(self):
+        venue = deepcopy(research(["WILD Phnom Penh"])["results"][0]["venue"])
+        venue["sources"].insert(0, {"title": "WILD menu", "url": "https://unrelated.example/menu"})
+        rows, links = card_details(venue)
+        self.assertNotIn("No verified menu found.", rows)
+        self.assertEqual([button for button in links if button["text"] == "Open venue menu"], [
+            {"text": "Open venue menu", "url": "https://wild-restaurants.com/phnom-penh/menu/"},
+        ])
+
+    def test_google_details_stay_attributed_and_respect_selection(self):
+        place = {"name": "Example Café", "address": "St 163, Phnom Penh", "category": "Cafe",
+                 "hours": ["Monday: 7:00 AM – 6:00 PM", "Tuesday: Closed"], "phone": "+855 12 345 678",
+                 "rating": 4.8, "ratingCount": 89, "businessStatus": "OPERATIONAL",
+                 "website": "https://example.org/cafe", "priceLevel": "PRICE_LEVEL_INEXPENSIVE",
+                 "termsUrl": "https://example.org/terms", "privacyUrl": "https://example.org/privacy",
+                 "attributions": [{"name": "Example.com", "url": "https://example.org/source"},
+                                  {"name": "Contributor without link", "url": "https://localhost/private"}]}
+        rows, links = maps_details(place)
+        self.assertEqual(rows[0], "Google Maps")
+        for label in ("Example Café", "📍 St 163, Phnom Penh", "Phone · +855 12 345 678",
+                      "Regular hours", "Monday: 7:00 AM – 6:00 PM", "Tuesday: Closed",
+                      "⭐ 4.8 (89 ratings)", "Price · Inexpensive", "Status · Operational"):
+            self.assertIn(label, rows)
+        self.assertIn("Data providers · Example.com, Contributor without link", rows)
+        self.assertEqual([button["text"] for button in links], ["Website from Google Maps", "Example.com", "Terms", "Privacy"])
+        self.assertNotIn("https://", "\n".join(rows))
+        rows, links = maps_details(place, Selection(("hours",)), include_identity=False)
+        self.assertNotIn("Example Café", rows)
+        self.assertFalse(any(row.startswith(("📍", "Phone")) for row in rows))
+        self.assertEqual([button["text"] for button in links], ["Example.com", "Terms", "Privacy"])
+        self.assertEqual(maps_details({}), ([], []))
+
+    def test_main_card_with_both_sources_stays_within_telegram_unicode_limit(self):
+        venue = deepcopy(research(["WILD Phnom Penh"])["results"][0]["venue"])
+        venue.update(name="🌾" * 110, address="🌾" * 210, category="🌾" * 70)
+        venue["fields"].extend(
+            {"label": "Featured items", "status": "official", "value": f"{i} " + "🌾" * 170}
+            for i in range(5)
+        )
+        place = {"hours": ["🌾" * 96] * 7, "category": "🌾" * 70,
+                 "attributions": [{"name": f"{i} " + "🌾" * 73} for i in range(6)]}
+        public, _ = card_details(venue, Selection(("address", "hours", "menu", "amenities"), True))
+        google, _ = maps_details(place, include_identity=False)
+        text = "\n".join([compact_venue(venue, "Phnom Penh", "live"), *public, *google])
+        self.assertLessEqual(len(text.encode("utf-16-le")) // 2, 4096)
 
     @patch("scout.telegram_messages.PublicHTTPSConnection")
     def test_short_maps_links_follow_only_supported_redirects(self, connect):
@@ -114,7 +176,7 @@ class TelegramMessageTests(unittest.TestCase):
         self.assertEqual(message, EMPTY)
 
     def test_detailed_unicode_reply_stays_bounded_and_excludes_unselected_data(self):
-        result = research(["WILD Phnom Penh"])
+        result = deepcopy(research(["WILD Phnom Penh"]))
         venue = result["results"][0]["venue"]
         venue["summary"] = "🌾" * 4200
         venue["fields"].extend({"label": "Walk-in hours", "value": f"{i} 🌾 " * 210 + " https://example.org",

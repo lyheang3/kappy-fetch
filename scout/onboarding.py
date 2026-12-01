@@ -1,5 +1,6 @@
 """Telegram venue research using readable pages and verified branch evidence."""
 from dataclasses import dataclass
+import logging
 import re
 import time
 from urllib.parse import parse_qs, unquote, urlencode, urlsplit
@@ -7,6 +8,7 @@ from urllib.parse import parse_qs, unquote, urlencode, urlsplit
 import research
 from . import public_pages
 
+LOG = logging.getLogger(__name__)
 GROUPS = {
     "address": ("Address", ()),
     "hours": ("Hours", ("regular_hours", "kitchen_hours", "pickup_hours", "delivery_hours")),
@@ -19,6 +21,8 @@ EMPTY = "I couldn’t confirm the requested venue details."
 UNREADABLE_MAP = "Send the venue name or a full Google Maps link that includes its name."
 NUMBERED_ADDRESS = re.compile(r"(?<![\w.])(?:#|no\.?\s+|house\s+|ផ្ទះ(?:លេខ)?\s*)?"
                               r"(\d+[a-z]{0,3})\s*,?\s*(?:street|st|road|rd|ផ្លូវ)\.?\s*(\d+[a-z]?)\b", re.I)
+NUMBERED_STREET = re.compile(r"(?<!\w)(?:street|st|road|rd|ផ្លូវ)\.?\s*(\d+[a-z]?)\b", re.I)
+POSTCODE = re.compile(r"(?<!\w)\d{6}(?!\w)")
 PIN = re.compile(r"(?<![\d.])(-?\d{1,2}\.\d{5,})\s*,\s*(-?\d{1,3}\.\d{5,})(?![\d.])")
 SHARED = re.compile(r"(?:\ball (?:our )?(?:locations|branches|stores)\b|"
                     r"\b(?:menu|prices) (?:is |are )?available at every (?:location|branch|store)\b)", re.I)
@@ -47,12 +51,25 @@ FULL = Selection(tuple(GROUPS))
 IMAGES = Selection(("images",))
 
 
+def _address_number(number):
+    return "".join(str(int(char)) if char.isdecimal() else char.lower() for char in number)
+
+
 def street_address(value):
     marker = NUMBERED_ADDRESS.search(value)
-    if not marker:
-        return ()
-    return tuple("".join(str(int(char)) if char.isdecimal() else char.lower() for char in number)
-                 for number in marker.groups())
+    return tuple(map(_address_number, marker.groups())) if marker else ()
+
+
+def _street_qualifier_matches(requested, street, address, marker):
+    if not marker or marker[1] != _address_number(street[1]):
+        return False
+    # Maps may supply a postcode even when an independent branch page omits it.
+    expected_codes = {_address_number(code) for code in POSTCODE.findall(requested)}
+    actual_codes = {_address_number(code) for code in POSTCODE.findall(address)}
+    if expected_codes and actual_codes and expected_codes.isdisjoint(actual_codes):
+        return False
+    areas = requested[:street.start()] + "," + requested[street.end():]
+    return research._locality_matches(POSTCODE.sub("", areas), address, "")
 
 
 def _pin(value):
@@ -168,6 +185,7 @@ def _evidence_groups(model, docs, query, locality, selection, map_pin, *, place_
     explicit = street_address(query)
     requested_address = query.partition(",")[2].strip()
     requested_site = site_identity(requested_address)
+    requested_street = NUMBERED_STREET.search(requested_address) if not explicit else None
     address_key = research._area_text(research._address_key(requested_address)) if "," in requested_address else ""
     alternatives = set()
     for item in model["candidates"][:24]:
@@ -198,7 +216,10 @@ def _evidence_groups(model, docs, query, locality, selection, map_pin, *, place_
             continue
         if not map_pin and any(a and a != b for a, b in zip(requested_site, site_key)):
             continue
-        if (address_key and not map_pin and not explicit
+        if not map_pin and requested_street and not _street_qualifier_matches(
+                requested_address, requested_street, address, marker):
+            continue
+        if (address_key and not map_pin and not explicit and not requested_street
                 and not _contains(research._area_text(research._address_key(address)), address_key)):
             continue
         comparable_address = address
@@ -327,17 +348,21 @@ def photo_branches(original, locality):
     parsed = _maps_listing(original)
     pin, place_id = maps_pin(original), _maps_place_id(parsed)
     requested_marker = street_address(name)
-    requested_site = site_identity(name.partition(",")[2])
+    requested_address = name.partition(",")[2]
+    requested_site = site_identity(requested_address)
+    requested_street = NUMBERED_STREET.search(requested_address) if not requested_marker else None
+    street_hint = requested_street[0] if requested_street else ""
     name = name.partition(",")[0].strip()
     if not name:
         return []
     deadline = time.monotonic() + 10
+    query = " ".join(value for value in (name, street_hint, locality, "address") if value)
     try:
-        leads = public_pages.discover(f"{name} {locality} address", min(deadline, time.monotonic() + 4))
+        leads = public_pages.discover(query, min(deadline, time.monotonic() + 4))
         if not leads:
-            leads = public_pages.searx(f"{name} {locality} address", min(deadline, time.monotonic() + 4),
-                                      fail_fast=True)
+            leads = public_pages.searx(query, min(deadline, time.monotonic() + 4), fail_fast=True)
     except (PermissionError, research.ProviderError):
+        LOG.info("photo_branch_search_unavailable")
         return []
     branches, checked, blocked_hosts = {}, set(), set()
     for raw in leads:
@@ -373,6 +398,8 @@ def photo_branches(original, locality):
             if (requested_marker and marker != requested_marker or not _contains(context, name)
                     or any(a and a != b for a, b in zip(requested_site, site))):
                 continue
+            if requested_street and not _street_qualifier_matches(requested_address, requested_street, address, marker):
+                continue
             if pin and pin not in {_pin(value[0]) for value in PIN.finditer(context)}:
                 continue
             if place_id and not _has_place_id(context, place_id):
@@ -381,27 +408,30 @@ def photo_branches(original, locality):
             domains.add(host)
     official = research._official_domains() - {"kappy-app.com"}
     grounded = [venue for venue, domains in branches.values() if domains & official or len(domains) > 1]
-    return [venue for venue in grounded if not any(
+    result = [venue for venue in grounded if not any(
         street_address(venue["address"]) == street_address(other["address"])
         and _city(venue["address"]) == _city(other["address"]) and not _different_site(
             site_identity(venue["address"]), site_identity(other["address"]))
         for other in grounded if other is not venue)]
+    LOG.info("photo_branch_evidence reads=%d candidates=%d matches=%d", len(checked), len(branches), len(result))
+    return result
 
 
-def _complete(venue, selection):
+def _missing_groups(venue, selection):
     from .telegram_messages import KHMER_DIGITS, OPEN_WINDOW
 
     labels = {row["label"] for row in venue["fields"]}
-    if "hours" in selection.fields:
-        return any(row["label"] == research.FIELDS["regular_hours"] and row["status"] == "official"
-                   and OPEN_WINDOW.search(row["value"].translate(KHMER_DIGITS)) for row in venue["fields"])
-    if "menu" in selection.fields and not all(research.FIELDS[key] in labels for key in GROUPS["menu"][1]):
-        return False
-    return all(
-        bool(venue["contacts"] or venue.get("socialProfiles")) if group == "contact"
-        else any(research.FIELDS[key] in labels for key in GROUPS[group][1])
-        for group in selection.fields if group not in {"address", "images"}
-    )
+    available = {
+        "hours": any(row["label"] == research.FIELDS["regular_hours"] and row["status"] == "official"
+                     and OPEN_WINDOW.search(row["value"].translate(KHMER_DIGITS)) for row in venue["fields"]),
+        "menu": any(research.FIELDS[key] in labels for key in GROUPS["menu"][1]),
+        "contact": bool(venue["contacts"] or venue.get("socialProfiles")),
+    }
+    missing = [group for group in selection.fields if group in available and not available[group]]
+    if "amenities" in selection.fields and not any(group in available for group in selection.fields):
+        if not any(research.FIELDS[key] in labels for key in GROUPS["amenities"][1]):
+            missing.append("amenities")
+    return missing
 
 
 def extraction_policy(selection):
@@ -428,15 +458,24 @@ def _live(original, query, locality, selection, *, progress=None, paused):
     place_id = _maps_place_id(parsed)
     model_name = research._value("KAPPY_MODEL_NAME")
     if not model_name or not research._value("KAPPY_MODEL_URL") or "model" in paused:
+        LOG.info("venue_lookup_model_unavailable")
         return {"input": original, "status": "unverified"}
+    search_query = query
+    name, _, address = query.partition(",")
+    if parsed and NUMBERED_STREET.search(address) and not street_address(address):
+        # Public listings often omit the Maps postcode. Only relax the discovery terms.
+        search_query = f"{name}, {POSTCODE.sub('', address).strip(' ,')}"
+    if locality and not _contains(research._area_text(search_query), research._area_text(locality)):
+        search_query = f"{search_query} {locality}"
     policy = extraction_policy(selection)
     documents, checked, venues, last_count = [], set(), [], 0
     candidates = []
     for index in range(2):
         read_until = min(deadline - 3, start + seconds * (0.44 if index == 0 else 0.82))
         if time.monotonic() >= read_until or {"reach-search", "reach-read"} & paused:
+            LOG.info("venue_lookup_pass_skipped pass=%d", index + 1)
             break
-        variant = f"{query} {locality}"
+        variant = search_query
         if index:
             if progress:
                 progress()
@@ -445,23 +484,27 @@ def _live(original, query, locality, selection, *, progress=None, paused):
                 address = venue["branchAddress"]
                 if not any(site_identity(address)) and (physical := NUMBERED_ADDRESS.search(address)):
                     address = physical[0]
-                topics = " ".join(GROUPS[group][0] for group in selection.fields if group not in {"address", "images"})
+                topics = " ".join(GROUPS[group][0] for group in _missing_groups(venue, selection))
                 variant = f"{venue['name']} {address} {locality} {topics}".strip()
             else:
-                variant += " ភ្នំពេញ ហាងកាហ្វេ address location"
+                variant += " address location"
                 if place_id:
                     variant += f" {place_id}"
         try:
             leads = public_pages.discover(variant, read_until)
         except PermissionError:
             paused.add("reach-search")
+            LOG.info("venue_discovery_denied provider=agent_reach")
             break
+        LOG.info("venue_discovery_completed provider=agent_reach pass=%d leads=%d", index + 1, len(leads))
         if (index or not leads) and "searx" not in paused:
             try:
                 extra = public_pages.searx(variant, read_until, fail_fast=True)
+                LOG.info("venue_discovery_completed provider=searx pass=%d leads=%d", index + 1, len(extra))
                 leads = leads[:1] + extra[:2] + leads[1:] + extra[2:]
             except research.ProviderError:
                 paused.add("searx")
+                LOG.info("venue_discovery_unavailable provider=searx")
         pass_reads = 0
         for raw in leads:
             if pass_reads >= 3 or time.monotonic() >= read_until:
@@ -475,6 +518,7 @@ def _live(original, query, locality, selection, *, progress=None, paused):
             try:
                 body = public_pages.read(url, min(read_until, time.monotonic() + 8))
             except public_pages.ReachDenied as exc:
+                LOG.info("venue_page_denied pass=%d", index + 1)
                 if str(exc) in {"RATE_LIMITED", "BUSY"}:
                     paused.add("reach-read")
                     break
@@ -483,6 +527,8 @@ def _live(original, query, locality, selection, *, progress=None, paused):
             if len(body) >= 100 and not any(item["snippet"] == body and research._trusted_domain(item["url"]) == host
                                             for item in documents):
                 documents.append({"id": len(documents) + 1, "title": "", "url": url, "snippet": body})
+        LOG.info("venue_pages_completed pass=%d attempted=%d readable=%d", index + 1, pass_reads,
+                 len(documents) - last_count)
         if len(documents) == last_count or time.monotonic() >= deadline:
             if "reach-read" in paused:
                 break
@@ -492,17 +538,22 @@ def _live(original, query, locality, selection, *, progress=None, paused):
             model = research._ask_model(query, locality, documents, model_name, "", policy=policy,
                                         timeout=min(14, max(0.05, deadline - time.monotonic())))
         except research.ModelOutputError:
+            LOG.info("venue_extraction_invalid pass=%d", index + 1)
             continue
         except research.ProviderError:
             paused.add("model")
+            LOG.info("venue_extraction_unavailable pass=%d", index + 1)
             break
         if model:
             candidates.extend(model["candidates"][:12])
             venues = _evidence_groups({"candidates": candidates}, {item["id"]: item for item in documents},
                                       query, locality, selection, pin, place_id=place_id)
-        if "reach-read" in paused or len(venues) > 1 or venues and _complete(venues[0], selection):
+        LOG.info("venue_extraction_completed pass=%d candidates=%d matches=%d", index + 1,
+                 len(candidates), len(venues))
+        if "reach-read" in paused or len(venues) > 1 or venues and not _missing_groups(venues[0], selection):
             break
     if len(venues) > 1:
+        LOG.info("venue_lookup_ambiguous matches=%d", len(venues))
         return {"input": original, "status": "ambiguous",
                 "candidates": [research._candidate(venue["name"], venue["address"]) for venue in venues]}
     if venues:
@@ -510,7 +561,10 @@ def _live(original, query, locality, selection, *, progress=None, paused):
             venues[0]["mapsUrl"] = parsed._replace(query="", fragment="").geturl()
         elif place_id:
             venues[0]["mapsUrl"] += "&" + urlencode({"query_place_id": place_id})
+        LOG.info("venue_lookup_matched fields=%d contacts=%d", len(venues[0]["fields"]),
+                 len(venues[0]["contacts"]) + len(venues[0].get("socialProfiles", [])))
         return {"input": original, "status": "matched", "venue": venues[0]}
+    LOG.info("venue_lookup_unverified pages=%d candidates=%d", len(documents), len(candidates))
     return {"input": original, "status": "unverified"}
 
 

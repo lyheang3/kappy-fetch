@@ -1,4 +1,5 @@
 import fcntl
+import logging
 import os
 
 from django.conf import settings
@@ -52,10 +53,23 @@ class Command(BaseCommand):
                 if not has_member:
                     raise CommandError("Link at least one approved, active Scout member before polling.")
                 self.stdout.write(f"Starting Telegram polling in {provider_mode()} mode.")
+                handler = logging.StreamHandler()
+                handler.setFormatter(logging.Formatter("%(name)s %(levelname)s %(message)s"))
+                loggers = [logging.getLogger(name) for name in (
+                    "scout.onboarding", "scout.public_pages", "catalog.bot", "catalog.images",
+                )]
+                previous_levels = [logger.level for logger in loggers]
+                for logger in loggers:
+                    logger.addHandler(handler)
+                    logger.setLevel(logging.INFO)
                 try:
                     poll(client, members, settings.STATE)
                 except KeyboardInterrupt:
                     self.stdout.write("Telegram polling stopped.")
+                finally:
+                    for logger, level in zip(loggers, previous_levels):
+                        logger.removeHandler(handler)
+                        logger.setLevel(level)
         except RequestProblem as exc:
             raise CommandError(exc.message) from None
         except (ValueError, research.ProviderError, TelegramError) as exc:

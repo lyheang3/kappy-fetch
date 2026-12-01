@@ -1,5 +1,6 @@
-"""Opt-in, per-view Google Places photo retrieval. No persisted provider content."""
+"""Opt-in Google Places details and photo previews. No persisted provider content."""
 import json
+import math
 import os
 import re
 import unicodedata
@@ -7,12 +8,16 @@ from urllib.error import HTTPError, URLError
 from urllib.parse import urlencode, urlsplit
 from urllib.request import HTTPRedirectHandler, Request, build_opener
 
-from research import _norm
+from research import _area_text, _map_url, _norm, _public_url
+from scout.onboarding import KNOWN_CITIES, POSTCODE, site_identity
 
 SEARCH_URL = "https://places.googleapis.com/v1/places:searchText"
 MEDIA_BASE = "https://places.googleapis.com/v1/"
 FIELDS = "places.id,places.displayName,places.formattedAddress,places.photos"
 RATING_FIELDS = "places.id,places.displayName,places.formattedAddress,places.googleMapsUri,places.rating,places.attributions"
+DETAIL_FIELDS = ("id", "displayName", "formattedAddress", "googleMapsUri", "primaryTypeDisplayName", "businessStatus",
+                 "regularOpeningHours.weekdayDescriptions", "internationalPhoneNumber", "nationalPhoneNumber",
+                 "rating", "userRatingCount", "priceLevel", "websiteUri", "attributions")
 IMAGE_HOSTS = frozenset(f"lh{i}.googleusercontent.com" for i in range(3, 7))
 MAP_HOSTS = frozenset(("www.google.com", "maps.google.com", "google.com", "www.google.com.kh", "maps.app.goo.gl"))
 OPAQUE = r"[A-Za-z0-9_-]{4,512}"
@@ -63,6 +68,14 @@ def settings():
 def rating_enabled():
     return os.environ.get("KAPPY_TELEGRAM_GOOGLE_RATINGS", "").strip() == "1" and bool(_places_config()[0])
 
+
+def details_enabled():
+    if os.environ.get("KAPPY_TELEGRAM_GOOGLE_DETAILS", "").strip() != "1":
+        return False
+    key, terms, privacy = _places_config()
+    return bool(key and _public_url(terms) == terms and _public_url(privacy) == privacy)
+
+
 def _request(url, key, payload=None, mask=None):
     headers = {"Accept": "application/json", "X-Goog-Api-Key":key}
     if payload is not None:
@@ -109,7 +122,7 @@ def _address(text):
     return primary, house.group(1) if house else ""
 
 def _matching(place, name, address):
-    if not isinstance(place, dict) or not re.fullmatch(OPAQUE, _text(place.get("id"), 512)):
+    if not _place_identity(place):
         return False
     dn = place.get("displayName")
     provider_name = _text(dn.get("text"), 200) if isinstance(dn, dict) else ""
@@ -118,6 +131,8 @@ def _matching(place, name, address):
         return False
     a, b = _norm(address), _norm(provider_address)
     if not a or not b:
+        return False
+    if any(site_identity(address)) and site_identity(address) != site_identity(provider_address):
         return False
     # No matching on venue name, approximate coordinates, or a city by itself.
     street, house = _address(address)
@@ -130,15 +145,194 @@ def _matching(place, name, address):
                 "phnom penh" in a and "phnom penh" in b)
 
 
-def _find_branch(name, address, key, fields, place_id=""):
-    payload = {"textQuery":name + ", " + address, "languageCode":"en", "regionCode":"KH", "pageSize":8}
-    found = _request(SEARCH_URL, key, payload, fields).get("places", [])
+def _find_branch(name, address, key, fields, place_id="", *, pin=(), street_postcode=()):
+    payload = {"textQuery":", ".join(filter(None, (name, address))),
+               "languageCode":"en", "regionCode":"KH", "pageSize":8}
+    if pin:
+        payload["locationBias"] = {"circle": {"center": dict(zip(("latitude", "longitude"), pin)), "radius": 50}}
+    response = _request(SEARCH_URL, key, payload, fields)
+    found = response.get("places", [])
+    if street_postcode:
+        if response.get("nextPageToken") or not isinstance(found, list) or len(found) > payload["pageSize"]:
+            return None
+        return _match_street_postcode(found, name, street_postcode)
     matches = {}
     if isinstance(found, list):
         for place in found[:8]:
-            if _matching(place, name, address) and (not place_id or place["id"] == place_id):
+            if pin:
+                matches_branch = (_place_identity(place)
+                                  and _name(name) == _name(_label(place.get("displayName"), 200))
+                                  and _matches_pin(place, pin))
+                if matches_branch and address:
+                    formatted = _detail_text(place.get("formattedAddress"), 350)
+                    matches_branch = _address_agrees(place, name, address, formatted)
+            else:
+                matches_branch = _matching(place, name, address)
+            if matches_branch and (not place_id or place["id"] == place_id):
                 matches[place["id"]] = place
     return next(iter(matches.values())) if len(matches) == 1 else None
+
+
+def _city_and_postcodes(address):
+    cities = {_area_text(POSTCODE.sub("", part)) for part in address.split(",")}.intersection(KNOWN_CITIES)
+    postcodes = {"".join(str(int(c)) for c in code) for code in POSTCODE.findall(address)}
+    return cities, postcodes
+
+
+def _match_street_postcode(places, name, scope):
+    street, city, postcode = scope
+    possible, verified = set(), {}
+    for place in places:
+        if not _place_identity(place):
+            continue
+        provider_name = _label(place.get("displayName"), 200)
+        if _name(name) != _name(provider_name):
+            continue
+        formatted = _detail_text(place.get("formattedAddress"), 350)
+        found_street, _ = _address(formatted)
+        cities, postcodes = _city_and_postcodes(formatted)
+        postal_address = place.get("postalAddress")
+        if isinstance(postal_address, dict):
+            structured = _text(postal_address.get("postalCode"), 20)
+            if POSTCODE.fullmatch(structured):
+                postcodes.add("".join(str(int(c)) for c in structured))
+        if ((found_street and found_street != street) or (cities and city not in cities)
+                or (postcodes and postcode not in postcodes)):
+            continue
+        possible.add(place["id"])
+        if (found_street == street and cities == {city} and postcodes == {postcode}
+                and _norm(name) == _norm(provider_name)):
+            verified[place["id"]] = place
+    return next(iter(verified.values())) if len(possible) == 1 and len(verified) == 1 else None
+
+
+def _detail_text(value, limit):
+    text = _text(value, limit)
+    return " ".join("".join(c for c in text if not unicodedata.category(c).startswith("C") or c.isspace()).split())
+
+
+def _label(data, limit):
+    return _detail_text(data.get("text"), limit) if isinstance(data, dict) else ""
+
+
+def _place_identity(place):
+    return isinstance(place, dict) and isinstance(place.get("id"), str) and re.fullmatch(OPAQUE, place["id"])
+
+
+def _valid_pin(pin):
+    return (isinstance(pin, (tuple, list)) and len(pin) == 2
+            and all(type(value) in (int, float) and abs(value) <= bound for value, bound in zip(pin, (90, 180))))
+
+
+def _matches_pin(place, pin):
+    location = place.get("location")
+    if not isinstance(location, dict):
+        return False
+    found = (location.get("latitude"), location.get("longitude"))
+    if not _valid_pin(found):
+        return False
+    latitude, longitude = pin
+    east = (found[1] - longitude) * math.cos(math.radians(latitude))
+    return math.hypot(found[0] - latitude, east) * 111_195 <= 15
+
+
+def _address_agrees(place, name, address, formatted):
+    if any(site_identity(address)) and site_identity(address) != site_identity(formatted):
+        return False
+    street, house = _address(address)
+    provider_street, _ = _address(formatted)
+    if street and house:
+        return _matching(place, name, address)
+    return not (street and provider_street and street != provider_street)
+
+
+def details_for_branch(name, address="", *, place_id="", pin=(), allow_street_postcode=False):
+    """Read one exact listing. Only verified Maps labels may opt into street/postcode matching."""
+    if (not details_enabled() or not isinstance(place_id, str) or (place_id and not re.fullmatch(OPAQUE, place_id))
+            or (pin and not _valid_pin(pin))):
+        return None
+    name, address = _detail_text(name, 200), _detail_text(address, 350)
+    street, house = _address(address)
+    street_postcode = ()
+    if allow_street_postcode is True and street and not (place_id or pin or house):
+        cities, postcodes = _city_and_postcodes(address)
+        if len(cities) == len(postcodes) == 1:
+            street_postcode = (street, next(iter(cities)), next(iter(postcodes)))
+    if not place_id and (not _name(name) or not (pin or street and house or street_postcode)):
+        return None
+    fields = DETAIL_FIELDS + (("location",) if pin else ())
+    key, terms, privacy = _places_config()
+    try:
+        if place_id:
+            place = _request(MEDIA_BASE + "places/" + place_id + "?languageCode=en&regionCode=KH",
+                             key, mask=",".join(fields))
+            if not _place_identity(place) or place["id"] != place_id or (pin and not _matches_pin(place, pin)):
+                return None
+            if name and _name(name) != _name(_label(place.get("displayName"), 200)):
+                return None
+        else:
+            mask = ",".join("places." + field for field in fields)
+            if street_postcode:
+                mask += ",places.postalAddress.postalCode,nextPageToken"
+            place = _find_branch(name, address, key, mask, pin=pin, street_postcode=street_postcode)
+    except PlacesError:
+        return None
+    if not place:
+        return None
+    label, formatted = _label(place.get("displayName"), 200), _detail_text(place.get("formattedAddress"), 350)
+    if not label or not formatted or (address and not _address_agrees(place, name or label, address, formatted)):
+        return None
+    attributions = _provider_attributions(place.get("attributions", []))
+    if attributions is None:
+        return None
+    maps_url = _url(place.get("googleMapsUri"), MAP_HOSTS)
+    maps = urlsplit(maps_url)
+    if maps.hostname not in ("maps.google.com", "maps.app.goo.gl") and not (
+            maps.path == "/maps" or maps.path.startswith("/maps/")):
+        maps_url = _map_url(label + ", " + formatted) + "&" + urlencode({"query_place_id": place["id"]})
+    result = {"id": place["id"], "name": label, "address": formatted, "mapsUrl": maps_url,
+              "attributions": attributions, "termsUrl": terms, "privacyUrl": privacy}
+    opening = place.get("regularOpeningHours")
+    weekdays = opening.get("weekdayDescriptions") if isinstance(opening, dict) else None
+    if isinstance(weekdays, list) and 1 <= len(weekdays) <= 7:
+        hours = [_detail_text(day, 180) for day in weekdays]
+        if all(hours):
+            result["hours"] = hours
+    for field in ("internationalPhoneNumber", "nationalPhoneNumber"):
+        phone = _detail_text(place.get(field), 40)
+        if re.fullmatch(r"\+?[0-9 ().-]{5,32}", phone) and 5 <= sum(c.isdigit() for c in phone) <= 15:
+            result["phone"] = phone
+            break
+    rating, count = place.get("rating"), place.get("userRatingCount")
+    if type(rating) in (int, float) and 1 <= rating <= 5:
+        result["rating"] = rating
+        if type(count) is int and 0 <= count <= (2**31 - 1):
+            result["ratingCount"] = count
+    status, price = place.get("businessStatus"), place.get("priceLevel")
+    if status in ("OPERATIONAL", "CLOSED_TEMPORARILY", "CLOSED_PERMANENTLY", "FUTURE_OPENING"):
+        result["businessStatus"] = status
+    if price in ("PRICE_LEVEL_FREE", "PRICE_LEVEL_INEXPENSIVE", "PRICE_LEVEL_MODERATE",
+                 "PRICE_LEVEL_EXPENSIVE", "PRICE_LEVEL_VERY_EXPENSIVE"):
+        result["priceLevel"] = price
+    website = place.get("websiteUri")
+    if _url(website) and _public_url(website) == website:
+        result["website"] = website
+    if category := _label(place.get("primaryTypeDisplayName"), 80):
+        result["category"] = category
+    return result
+
+
+def _provider_attributions(data, name_limit=75):
+    if not isinstance(data, list) or len(data) > 6:
+        return None
+    result = []
+    for item in data:
+        name = item.get("provider") if isinstance(item, dict) else None
+        if not isinstance(name, str) or len(name.strip()) > name_limit or not (name := _detail_text(name, name_limit)):
+            return None
+        url = _url(item.get("providerUri"))
+        result.append({"name": name, "url": url if _public_url(url) == url else ""})
+    return result
 
 
 def rating_for_branch(name, address, place_id=""):
@@ -151,15 +345,9 @@ def rating_for_branch(name, address, place_id=""):
     rating = place.get("rating") if place else None
     if type(rating) not in (int, float) or not 1 <= rating <= 5:
         return None
-    fields = place.get("attributions", [])
-    if not isinstance(fields, list) or len(fields) > 6:
+    attributions = _provider_attributions(place.get("attributions", []), 100)
+    if attributions is None:
         return None
-    attributions = []
-    for item in fields:
-        name = item.get("provider") if isinstance(item, dict) else None
-        if not isinstance(name, str) or not name.strip() or len(name.strip()) > 100:
-            return None
-        attributions.append({"name": name.strip(), "url": _url(item.get("providerUri"))})
     return {"rating": rating, "mapsUrl": _url(place.get("googleMapsUri"), MAP_HOSTS), "attributions": attributions}
 
 

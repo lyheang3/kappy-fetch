@@ -187,7 +187,7 @@ class CatalogTests(TestCase):
         _, reply, keyboard = self.client_api.send.call_args.args
         self.assertIn("WAT Chocolate Store & Café BKK1", reply)
         self.assertIn("query_place_id=test-place-1", keyboard[0][0]["url"])
-        self.assertIn("More", [row[0]["text"] for row in keyboard])
+        self.assertIn("🔎 Research a venue", [row[0]["text"] for row in keyboard])
         photos.assert_called_once()
         self.assertEqual(photos.call_args.args[2].pk, branch.pk)
         self.client_api.attach.assert_not_called()

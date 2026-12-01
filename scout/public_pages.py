@@ -3,6 +3,7 @@ from html.parser import HTMLParser
 from http.client import HTTPException, HTTPSConnection
 import ipaddress
 import json
+import logging
 import os
 from pathlib import Path
 import re
@@ -17,6 +18,7 @@ from urllib.parse import parse_qsl, urlencode, urlsplit, urlunsplit
 
 import research
 
+LOG = logging.getLogger(__name__)
 DENIED = {"PLATFORM_BLOCKED", "RATE_LIMITED", "NEED_LOGIN", "BUSY"}
 MAX_OUTPUT = 160_000
 PAGE_TEXT = 8500
@@ -230,10 +232,14 @@ def read(url, deadline):
                 and "Warning: This page maybe not yet fully loaded" not in body and len(body) >= 100):
             body = re.sub(r"!\[[^\]\n]*\]\([^\n)]*\)", "", body)
             body = re.sub(r"\[([^\]\n]+)\]\((https?://[^\n)]*)\)", link_text, body)
-            return _text(body)
+            body = _text(body)
+            LOG.info("public_page_read provider=agent_reach characters=%d", len(body))
+            return body
     body = _invoke([sys.executable, "-m", "scout.public_pages", url], deadline).decode("utf-8", "replace")
     if body == DIRECT_DENIED:
+        LOG.info("public_page_read_denied provider=direct")
         raise ReachDenied("PLATFORM_BLOCKED")
+    LOG.info("public_page_read provider=direct characters=%d", len(body))
     return body
 
 

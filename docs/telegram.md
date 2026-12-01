@@ -5,8 +5,9 @@ private chat. **Start** shows **🔎 Research a venue**, **📍 Paste a Maps lin
 and **📷 Get photos**. For a batch, put one venue on each line. A short Google
 Maps share link works if its public redirects lead to a supported full link.
 
-The default **Full** search returns a compact venue card with Google Maps and
-**More** buttons. Open **More** for **Contacts**, **Menu**, or **Other details**. Use **Research modes**
+The default **Full** search shows the address, walk-in hours, public business
+contacts, menu, and other verified details in one card. The card includes a
+labeled Google Maps link and source links where available. Use **Research modes**
 on the input screen for **Information only**, **Image only**, or **Custom**.
 **Browse batches** appears there when the optional PostgreSQL catalog is enabled.
 An ordinary catalog miss continues to public research. If several distinct
@@ -16,7 +17,9 @@ once during a second evidence pass. Back and Cancel apply while choosing or
 entering a venue. Paste the venue again when a button expires.
 
 Full sends up to three eligible storefront photos ahead of the result card.
-Get photos sends just the photos or a short message if none can be verified.
+Get photos sends just the photos or explains whether the branch or an eligible
+photo could be verified. The bot can keep a submitted Maps link for reference
+even when branch verification fails.
 Each attachment carries its credit and links to the source and permission.
 Image attachments use the Pillow version pinned in `requirements-catalog.txt`.
 A worker with only the base dependencies can still send the venue card.
@@ -46,14 +49,17 @@ The preview returns a demo match for WILD Phnom Penh at 13Y St 830, BKK1, Phnom 
 | `/research WILD Phnom Penh` | Research the venue in Phnom Penh, the default locality. Khmer text, full Maps URLs and newline batches also work. |
 | `/near Siem Reap` followed by a newline and one or more venues | Use that locality for the whole request. |
 
-## Optional Google Maps rating
+## Optional Google Places details
 
-Set `KAPPY_TELEGRAM_GOOGLE_RATINGS=1` in the private worker configuration only
-when the Places API Enterprise lookup is approved and capped. Use the existing
-Places API key, Terms URL and Privacy URL. The worker requests a rating only
-for a live exact-branch result and shares the web Places request limits. The
-rating is displayed with Google Maps attribution and excluded from exports and
-stored history. [Places field billing](https://developers.google.com/maps/documentation/places/web-service/text-search#fieldmask) · [Attribution](https://developers.google.com/maps/documentation/places/web-service/policies)
+Set `KAPPY_TELEGRAM_GOOGLE_DETAILS=1` only after an Enterprise lookup is
+approved and capped. Configure `KAPPY_GOOGLE_PLACES_API_KEY`,
+`KAPPY_GOOGLE_TERMS_URL`, and `KAPPY_GOOGLE_PRIVACY_URL` in the private worker
+environment. A verified match can supply regular hours, business phone, site,
+rating, and listing details. The worker uses a small field mask and shares the
+web Places limits. It displays attribution and policy links. It keeps Google
+content out of saved history, exports, Gemini input, and photo attachments.
+For the narrower rating-only option, use `KAPPY_TELEGRAM_GOOGLE_RATINGS=1`.
+[Places field billing](https://developers.google.com/maps/documentation/places/web-service/place-details#fieldmask) · [Attribution](https://developers.google.com/maps/documentation/places/web-service/policies)
 
 ## Worker and access
 
@@ -71,6 +77,18 @@ In the worker’s private staging environment, set `KAPPY_AGENT_REACH_BIN` to th
 
 The default request budget is 55 seconds per venue. `KAPPY_ONBOARDING_SECONDS` accepts 15–90 seconds. Each lookup allows two discovery passes, up to three page reads per pass and up to two model calls within the existing process cap. Image-only uses discovery and curated or qualifying public photo metadata without a model call.
 
+## Diagnose a search on the Dell
+
+```sh
+journalctl --user -u kappy-telegram.service --since '15 minutes ago' --no-pager
+```
+
+Match the search time to the Maps redirect, discovery, readable-page,
+extraction, branch-match, and photo-delivery entries. The entries use stages
+and counts without logging user IDs, queries, URLs, or source text. A readable
+search result can still lack a branch-specific address, walk-in hours, or a
+storefront photo with reuse permission.
+
 ## Activate an approved staging bot
 
 1. Prepare the migrated staging database and an active, approved test member using the [pilot setup](pilot.md). Point the worker’s `KAPPY_STATE_DIR` at that same private state directory.
@@ -85,6 +103,6 @@ The default request budget is 55 seconds per venue. `KAPPY_ONBOARDING_SECONDS` a
 
    In staging, look for `Starting Telegram polling in demo mode.` The worker checks that the database is readable and at least one mapped member is active and approved before contacting Telegram.
 
-   Have the mapped member open the private chat and send *WILD Phnom Penh*. Check the exact branch, then open **More → Contacts** for Reservations. Stop with Ctrl-C. If a member blocks the bot, the worker continues serving the other chats. A Telegram rate limit, polling denial, connection failure or polling conflict stops the worker. Resolve the cause before restarting. A dedicated polling bot must have no existing webhook. [Telegram polling and webhooks](https://core.telegram.org/bots/api#getupdates)
+   Have the mapped member open the private chat and send *WILD Phnom Penh*. Check the branch and the Reservations line on the result card. Stop with Ctrl-C. If a member blocks the bot, the worker continues serving the other chats. A Telegram rate limit, polling denial, connection failure or polling conflict stops the worker. Resolve the cause before restarting. A dedicated polling bot must have no existing webhook. [Telegram polling and webhooks](https://core.telegram.org/bots/api#getupdates)
 
 Live Telegram delivery and live Gemini output require authorized staging verification. The local `--poll` integration test exercises the real command, cursor, approval check, demo research and reply serialization with Telegram HTTP responses simulated.

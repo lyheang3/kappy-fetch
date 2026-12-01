@@ -27,6 +27,9 @@ def private_update(text="WILD Phnom Penh", uid=41, **message):
 
 TEST_TOKEN = "123:" + "x" * 32
 Q_FIXTURE = Path(__file__).resolve().parents[1] / "tests/fixtures/q-specialty-coffee-street-163.json"
+Q_SHARE = "https://maps.app.goo.gl/zVubC1i8cxjPcMVR8?g_st=ic"
+Q_LISTING = ("https://maps.google.com/?q=Q+Specialty+Coffee,+St+163,+Phnom+Penh+120110"
+             "&ftid=0x310951307e9a7f63:0x8e7013d26be89f39&g_st=ic")
 
 
 def callback_update(data, message_id, uid=41, callback_id="tap"):
@@ -174,7 +177,7 @@ class TelegramDispatchTests(TestCase):
     @patch("catalog.bot.result_photos", return_value=[photo_fixture(1), photo_fixture(2)])
     @patch("catalog.bot.run_research")
     @patch("scout.telegram_transport.build_opener")
-    def test_poll_button_path_after_album(self, opener, run, photos, _sleep):
+    def test_poll_screenshot_link_sends_album_then_inline_details(self, opener, run, photos, _sleep):
         fixture = json.loads(Q_FIXTURE.read_text())
         other = User.objects.create_user("other-member@example.test")
         Access.objects.create(user=other, state="active")
@@ -218,67 +221,98 @@ class TelegramDispatchTests(TestCase):
             elif method == "deleteMessage":
                 self.assertEqual(body["message_id"], 2)
                 result = True
-            elif method == "editMessageReplyMarkup":
-                mid = body["message_id"]
-                keyboards[mid] = body["reply_markup"]["inline_keyboard"]
-                result = {"message_id": mid}
             else:
                 self.fail(f"Unexpected method {method}")
             return BytesIO(json.dumps({"ok": True, "result": result}).encode())
 
-        listing = "https://www.google.com/maps/place/Q+Specialty+Coffee/data=!3d11.55713!4d104.92546"
         updates.extend([
             lambda: private_update("/start"),
-            lambda: private_update(listing),
-            lambda: tap(card_id, "More", uid=42),
-            lambda: tap(card_id, "More"),
-            lambda: tap(card_id, "Contacts"),
-            lambda: tap(5, "Back"),
-            lambda: tap(card_id, "Menu"),
-            lambda: tap(6, "Back"),
-            lambda: tap(card_id, "Back"),
+            lambda: private_update(Q_SHARE),
+            lambda: tap(card_id, "🔎 Research a venue", uid=42),
         ])
         env = {"KAPPY_TELEGRAM_BOT_TOKEN": TEST_TOKEN, "KAPPY_TELEGRAM_MEMBERS": json.dumps(self.members),
                "KAPPY_OFFICIAL_DOMAINS": "q.example"}
         opener.return_value.open.side_effect = request
-        with TemporaryDirectory() as directory, self.settings(STATE=Path(directory)), patch.dict(os.environ, env, clear=True):
+        with (TemporaryDirectory() as directory, self.settings(STATE=Path(directory)),
+              patch.dict(os.environ, env, clear=True),
+              patch("scout.telegram_messages.PublicHTTPSConnection") as share_http):
+            response = share_http.return_value.getresponse.return_value.__enter__.return_value
+            response.status = 302
+            response.getheader.return_value = Q_LISTING
             venues = _evidence_groups(fixture["model"], {item["id"]: item for item in fixture["sources"]},
                                       fixture["name"], fixture["locality"], FULL, ())
             self.assertEqual(len(venues), 1)
-            venues[0]["mapsUrl"] = listing
             def researched(user, inputs, locality, *, selection, progress):
-                self.assertEqual(inputs, [listing])
+                self.assertEqual(inputs, [Q_LISTING])
                 progress()
                 progress()
                 return {"mode": "live", "results": [{"status": "matched", "venue": venues[0]}]}
             run.side_effect = researched
-            call_command("telegram_scout", "--poll", stdout=StringIO())
+            with self.assertLogs("catalog.bot", level="INFO") as logged:
+                call_command("telegram_scout", "--poll", stdout=StringIO())
+            self.assertIn("Telegram Maps share outcome=resolved", "\n".join(logged.output))
+            self.assertNotIn(Q_SHARE, "\n".join(logged.output))
+            self.assertNotIn("Q Specialty Coffee", "\n".join(logged.output))
         self.assertEqual([label for _, label in texts[:2]], [
             "Send a venue name or paste a Google Maps link.", "Searching…",
         ])
         self.assertEqual([row[0]["text"] for row in keyboards[1]],
                          ["🔎 Research a venue", "📍 Paste a Maps link", "📷 Get photos"])
         self.assertEqual(keyboards[1][0][0]["style"], "primary")
-        self.assertEqual(keyboards[card_id][0][0]["url"], listing)
+        links = {row[0]["text"]: row[0].get("url") for row in keyboards[card_id]}
+        mapped = links["Open submitted Google Maps link"]
+        self.assertIn("ftid=0x310951307e9a7f63%3A0x8e7013d26be89f39", mapped)
+        self.assertNotIn("g_st", mapped)
         card_text = texts[2][1]
         self.assertIn("☕ Q Specialty Coffee", card_text)
         self.assertIn("#12 Street 163", card_text)
         self.assertIn("07:00–18:00", card_text)
-        for hidden in ("Flat white", "+855", "Google Maps", "https://", "Dogs"):
+        self.assertIn("Flat white", card_text)
+        self.assertIn("+855 12 345 678", card_text)
+        for hidden in ("https://", "No verified"):
             self.assertNotIn(hidden, card_text)
         self.assertEqual(texts[3], (42, "That button expired."))
-        self.assertIn("+855 12 345 678", texts[4][1])
-        self.assertIn("Flat white", texts[5][1])
         self.assertTrue(all("https://" not in body for _, body in texts))
-        self.assertEqual(methods.count("answerCallbackQuery"), 7)
+        self.assertEqual(methods.count("answerCallbackQuery"), 1)
         self.assertEqual((methods.count("editMessageText"), methods.count("deleteMessage")), (1, 1))
         media_at = methods.index("sendMediaGroup")
         self.assertEqual(methods[media_at + 1], "sendMessage")
-        self.assertEqual(methods[methods.index("editMessageReplyMarkup") - 1], "answerCallbackQuery")
-        self.assertIn("More", [button["text"] for row in keyboards[card_id] for button in row])
+        self.assertTrue({"More", "Contacts", "Menu"}.isdisjoint(links))
         self.assertEqual(sum("☕ Q Specialty Coffee" in body for _, body in texts), 1)
         run.assert_called_once()
         photos.assert_called_once()
+
+    @patch("catalog.bot.google_photos.details_for_branch")
+    @patch("catalog.bot.google_photos.details_enabled")
+    @patch("catalog.bot.run_research")
+    @patch("catalog.bot.expand_maps_share", return_value=Q_LISTING)
+    def test_unverified_maps_lookup_keeps_listing_and_uses_opt_in_places(self, _expand, run, enabled, details):
+        from catalog.bot import CatalogChat
+        details.return_value = {"name": "Q Specialty Coffee", "address": "Street 163, Phnom Penh",
+                                "hours": ["Monday: 7:00 AM – 6:00 PM"], "rating": 4.8,
+                                "phone": "+855 12 345 678", "attributions": []}
+        for mode, opt_in in (("live", False), ("demo", True), ("live", True)):
+            with self.subTest(mode=mode, opt_in=opt_in):
+                run.return_value = {"mode": mode, "results": [{"status": "unverified", "input": Q_LISTING}]}
+                enabled.return_value = opt_in
+                client = Mock()
+                dispatch(private_update(Q_SHARE), self.members, client.send, CatalogChat(client))
+                _, card, keyboard = client.send.call_args.args
+                maps_button = keyboard[0][0]
+                self.assertIn("ftid=", maps_button["url"])
+                self.assertNotIn("g_st", maps_button["url"])
+                self.assertNotIn("https://", card)
+                if mode == "live" and opt_in:
+                    self.assertIn("Google Maps\nQ Specialty Coffee", card)
+                    self.assertIn("Monday: 7:00 AM – 6:00 PM", card)
+                    self.assertIn("No verified photo found for this branch.", card)
+                else:
+                    self.assertEqual(maps_button["text"], "Open submitted Google Maps link")
+                    details.assert_not_called()
+                client.attach.assert_not_called()
+                client.album.assert_not_called()
+        details.assert_called_once_with("Q Specialty Coffee", "St 163, Phnom Penh 120110", place_id="", pin=(),
+                                        allow_street_postcode=True)
 
     @patch.dict(os.environ, {}, clear=True)
     def test_navigation_discards_stale_prompt_and_keeps_real_branches_distinct(self):
