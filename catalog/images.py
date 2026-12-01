@@ -1,6 +1,9 @@
+from collections import Counter
 from http.client import HTTPException
 from io import BytesIO
+import logging
 import os
+import re
 import ssl
 import time
 from types import SimpleNamespace
@@ -8,12 +11,13 @@ import unicodedata
 from urllib.parse import unquote, urlencode, urlsplit
 
 import research
-from scout.onboarding import _contains, street_address
+from scout.onboarding import NUMBERED_ADDRESS, street_address
 from scout.public_pages import PublicHTTPSConnection, _Page, discover, page_url, searx
 from scout.research_service import limited
 from scout.telegram_messages import plain
 
 MAX_IMAGE = 4 * 1024 * 1024
+logger = logging.getLogger(__name__)
 LICENSES = {"cc0", "cc-by-4.0", "owner-permission", "owner-preview"}
 COMMONS_LICENSES = {
     "https://creativecommons.org/publicdomain/zero/1.0": "cc0",
@@ -21,6 +25,11 @@ COMMONS_LICENSES = {
 }
 LINK_ONLY = {"google", "googleusercontent", "gstatic", "goo.gl", "facebook.com", "fbcdn.net", "instagram.com",
              "cdninstagram.com", "tiktok.com", "tiktokcdn.com", "tripadvisor.com"}
+STOREFRONT = r"(?:store ?front|shop ?front|exterior|front entrance|facade|façade|ខាងមុខហាង|ផ្នែកខាងក្រៅហាង)"
+
+
+class PhotoDecoderUnavailable(ValueError):
+    pass
 
 
 def _attachment_url(value):
@@ -95,7 +104,14 @@ def _metadata(info, name, marker):
     description = _Page()
     description.feed(value("ImageDescription"))
     body = "".join(description.parts)
-    if not (_contains(body, name) and street_address(body) == marker):
+    addresses = list(NUMBERED_ADDRESS.finditer(body))
+    if not addresses or any(street_address(match[0]) != marker for match in addresses):
+        return None
+    venue = re.escape(research._norm(name))
+    # shortcut: accept explicit exterior subjects in captions, review ambiguous photos manually.
+    subject = rf"(?:{STOREFRONT} (?:of|at|for|to) (?:the )?{venue}|{venue}(?: s)? {STOREFRONT})"
+    title = research._norm(body[:addresses[0].start()])
+    if not venue or not re.fullmatch(rf"(?:(?:a )?(?:photo|picture|view) of )?(?:the )?{subject}(?: at| on| in)?", title):
         return None
     license_url = value("LicenseUrl").rstrip("/")
     license_name = COMMONS_LICENSES.get(license_url)
@@ -128,6 +144,7 @@ def find_images(query, name):
     try:
         leads = discover(search, min(deadline, time.monotonic() + 5))
     except PermissionError:
+        logger.info("Storefront discovery access denied.")
         return None
     leads += searx(search, min(deadline, time.monotonic() + 4), images=True)
     titles = []
@@ -145,13 +162,16 @@ def find_images(query, name):
         response = research._request_json("https://commons.wikimedia.org/w/api.php?" + urlencode(params),
                                           timeout=max(0.05, min(deadline - time.monotonic(), 6)))
     except research.ProviderError:
+        logger.info("Storefront metadata unavailable.")
         return None
     result = response.get("query")
     pages = result.get("pages") if isinstance(result, dict) else None
-    for page in list(pages.values())[:5] if isinstance(pages, dict) else ():
+    candidates = list(pages.values())[:5] if isinstance(pages, dict) else ()
+    for page in candidates:
         infos = page.get("imageinfo") if isinstance(page, dict) else None
         if isinstance(infos, list) and infos and (photo := _metadata(infos[0], name, marker)):
             return photo
+    logger.info("Storefront discovery found no eligible photos (%d candidates checked).", len(candidates))
     return None
 
 
@@ -165,6 +185,7 @@ def approval_matches(references, photo):
 def result_photos(user, venue, branch=None):
     """Load up to three approved branch photos without storing their bytes."""
     if limited(f"catalog-images:{user.pk}", 8) or limited("catalog-images-global", 40, 3600):
+        logger.info("Storefront discovery quota reached.")
         return []
     references = []
     if branch is not None:
@@ -178,25 +199,36 @@ def result_photos(user, venue, branch=None):
             references = [photo]
 
     prepared = []
+    skipped = Counter()
     for photo in references:
         credit = plain(photo.credit, 200)
         if not credit:
+            skipped["missing_credit"] += 1
             continue
         try:
             source, image, permission = _photo_links(photo.source_url, photo.image_url, photo.permission_url, photo.license)
         except ValueError:
+            skipped["ineligible_reference"] += 1
             continue
         if limited(f"catalog-photos:{user.pk}", 5) or limited("catalog-photos-global", 30, 3600):
+            skipped["photo_quota"] += 1
             break
         try:
             content = fetch_photo(image)
+        except PhotoDecoderUnavailable:
+            skipped["decoder_unavailable"] += 1
+            break
         except ValueError:
+            skipped["download_or_decode_failed"] += 1
             continue
         prepared.append((photo, {"content": content, "credit": credit, "license": photo.license,
                                  "source_url": source, "permission_url": permission}))
         if len(prepared) == 3:
             break
 
+    if skipped:
+        log = logger.warning if {"decoder_unavailable", "download_or_decode_failed"} & skipped.keys() else logger.info
+        log("Storefront photo skips: %s", dict(skipped))
     if branch is not None:
         if not type(branch).objects.filter(pk=branch.pk, closed=False).exists():
             return []
@@ -208,7 +240,7 @@ def fetch_photo(url):
     try:
         from PIL import Image, ImageOps
     except ImportError:
-        raise ValueError("Photo processing is unavailable on this worker.") from None
+        raise PhotoDecoderUnavailable("Photo processing is unavailable on this worker.") from None
 
     parsed = urlsplit(_attachment_url(url))
     connection = PublicHTTPSConnection(parsed.hostname, timeout=5, context=ssl.create_default_context())

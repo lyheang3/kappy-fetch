@@ -1,10 +1,13 @@
 """Plain-text Telegram input and onboarding replies."""
 import re
+import time
 import unicodedata
+from http.client import HTTPException
+from urllib.parse import urljoin, urlsplit
 
 import research
 from .onboarding import EMPTY, FULL, GROUPS, INFO, UNREADABLE_MAP
-from .public_pages import page_url, social_profile
+from .public_pages import PublicHTTPSConnection, page_url, social_profile
 
 HELP = (
     "Send a venue name in Khmer or English, or a full Google Maps link. "
@@ -53,6 +56,39 @@ def parse_message(text):
     return [line.strip() for line in text.split("\n") if line.strip()], locality
 
 
+def expand_maps_share(value):
+    """Follow a few public Google short-link redirects without reading Maps content."""
+    if research.parse_input(value)[0] != "short":
+        return value
+    target = value if "://" in value else "https://" + value
+    deadline = time.monotonic() + 5
+    for _ in range(3):
+        public = research._public_url(target)
+        parts = urlsplit(public)
+        timeout = deadline - time.monotonic()
+        if (parts.scheme != "https" or parts.port not in (None, 443) or
+                parts.hostname not in research.SHORT_HOSTS or timeout <= 0
+                or parts.hostname == "goo.gl" and not parts.path.startswith("/maps/")):
+            break
+        connection = PublicHTTPSConnection(parts.hostname, timeout=timeout)
+        try:
+            path = parts.path + ("?" + parts.query if parts.query else "")
+            connection.request("GET", path, headers={"User-Agent": "KAPPY-Prospecting/0.1"})
+            with connection.getresponse() as response:
+                if response.status not in {301, 302, 303, 307, 308} or not (location := response.getheader("Location")):
+                    break
+            target = urljoin(public, location)
+            kind, _ = research.parse_input(target)
+            if research._public_url(target) and (
+                    kind == "maps" or kind == "short" and urlsplit(target).hostname in research.MAP_HOSTS):
+                return target
+        except (OSError, HTTPException, ValueError):
+            break
+        finally:
+            connection.close()
+    return value
+
+
 def display_venue(venue, selection):
     """Select supported values and keep source strings out of all Telegram payloads."""
     rows = []
@@ -87,18 +123,11 @@ def venue_reply(venue, mode):
 
 def compact_venue(venue, locality, mode, rating=None, selection=FULL):
     name = plain(venue["name"], 110)
-    locality = plain(locality, 60)
-    heading = f"☕ {name}"
-    if locality and not (" " + research._norm(name)).endswith(" " + research._norm(locality)):
-        heading += f" · {locality}"
-    lines = [heading]
+    lines = [f"☕ {name}"]
     if mode == "demo":
         lines.append("Demo record")
     if "address" in selection.fields and (address := plain(venue["address"])):
         lines.append(f"📍 {address}")
-    category = plain(venue.get("category") or "", 70)
-    if category and category.casefold() != "venue":
-        lines.append(category)
     if "hours" in selection.fields:
         for field in venue["fields"]:
             if field["label"] != research.FIELDS["regular_hours"] or field["status"] != "official":
@@ -144,6 +173,20 @@ def detail_reply(venue, section, selection=FULL):
             return "\n".join([f"Menu · {name}", *lines[:4 if selection.detailed else 2]]), (
                 [[{"text": "Menu source", "url": source}]] if source else [])
         return "No verified menu found.", []
+    if section == "details":
+        rows = []
+        category = plain(venue.get("category") or "", 70)
+        if category and category.casefold() != "venue":
+            rows.append(category)
+        hours = research.FIELDS["regular_hours"]
+        for field in display_venue(venue, selection)["fields"]:
+            label = field["label"]
+            if label == hours or label in {research.FIELDS[key] for key in GROUPS["menu"][1]}:
+                continue
+            rows.append(f"{label} · {field['value']}")
+        if rows:
+            return "\n".join([f"Details · {name}", *rows[:8]]), []
+        return "No other verified details found.", []
     raise ValueError("Unknown venue detail section.")
 
 

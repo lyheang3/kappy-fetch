@@ -210,8 +210,14 @@ class TelegramDispatchTests(TestCase):
             elif method == "sendMessage":
                 mid = next(message_ids)
                 texts.append((body["chat_id"], body["text"]))
-                keyboards[mid] = body["reply_markup"]["inline_keyboard"]
+                keyboards[mid] = body.get("reply_markup", {}).get("inline_keyboard", [])
                 result = {"message_id": mid}
+            elif method == "editMessageText":
+                self.assertEqual((body["message_id"], body["text"]), (2, "Checking another source…"))
+                result = {"message_id": 2}
+            elif method == "deleteMessage":
+                self.assertEqual(body["message_id"], 2)
+                result = True
             elif method == "editMessageReplyMarkup":
                 mid = body["message_id"]
                 keyboards[mid] = body["reply_markup"]["inline_keyboard"]
@@ -220,10 +226,10 @@ class TelegramDispatchTests(TestCase):
                 self.fail(f"Unexpected method {method}")
             return BytesIO(json.dumps({"ok": True, "result": result}).encode())
 
+        listing = "https://www.google.com/maps/place/Q+Specialty+Coffee/data=!3d11.55713!4d104.92546"
         updates.extend([
             lambda: private_update("/start"),
-            lambda: tap(1, "🔎 Find a venue"),
-            lambda: private_update(fixture["name"]),
+            lambda: private_update(listing),
             lambda: tap(card_id, "More", uid=42),
             lambda: tap(card_id, "More"),
             lambda: tap(card_id, "Contacts"),
@@ -239,13 +245,23 @@ class TelegramDispatchTests(TestCase):
             venues = _evidence_groups(fixture["model"], {item["id"]: item for item in fixture["sources"]},
                                       fixture["name"], fixture["locality"], FULL, ())
             self.assertEqual(len(venues), 1)
-            run.return_value = {"mode": "live", "results": [{"status": "matched", "venue": venues[0]}]}
+            venues[0]["mapsUrl"] = listing
+            def researched(user, inputs, locality, *, selection, progress):
+                self.assertEqual(inputs, [listing])
+                progress()
+                progress()
+                return {"mode": "live", "results": [{"status": "matched", "venue": venues[0]}]}
+            run.side_effect = researched
             call_command("telegram_scout", "--poll", stdout=StringIO())
         self.assertEqual([label for _, label in texts[:2]], [
-            "KAPPY Merchant Scout", "Type a venue name or paste a Google Maps link.",
+            "Send a venue name or paste a Google Maps link.", "Searching…",
         ])
+        self.assertEqual([row[0]["text"] for row in keyboards[1]],
+                         ["🔎 Research a venue", "📍 Paste a Maps link", "📷 Get photos"])
+        self.assertEqual(keyboards[1][0][0]["style"], "primary")
+        self.assertEqual(keyboards[card_id][0][0]["url"], listing)
         card_text = texts[2][1]
-        self.assertIn("☕ Q Specialty Coffee · Phnom Penh", card_text)
+        self.assertIn("☕ Q Specialty Coffee", card_text)
         self.assertIn("#12 Street 163", card_text)
         self.assertIn("07:00–18:00", card_text)
         for hidden in ("Flat white", "+855", "Google Maps", "https://", "Dogs"):
@@ -254,7 +270,8 @@ class TelegramDispatchTests(TestCase):
         self.assertIn("+855 12 345 678", texts[4][1])
         self.assertIn("Flat white", texts[5][1])
         self.assertTrue(all("https://" not in body for _, body in texts))
-        self.assertEqual(methods.count("answerCallbackQuery"), 8)
+        self.assertEqual(methods.count("answerCallbackQuery"), 7)
+        self.assertEqual((methods.count("editMessageText"), methods.count("deleteMessage")), (1, 1))
         media_at = methods.index("sendMediaGroup")
         self.assertEqual(methods[media_at + 1], "sendMessage")
         self.assertEqual(methods[methods.index("editMessageReplyMarkup") - 1], "answerCallbackQuery")
@@ -282,21 +299,22 @@ class TelegramDispatchTests(TestCase):
         now = monotonic()
         with patch("catalog.bot.time.monotonic", return_value=now - TTL - 1):
             message("/start")
-            find = button("🔎 Find a venue")
+            find = button("🔎 Research a venue")
         tap(find)
         self.assertIn("expired", client.answer.call_args.args[1])
-        tap(button("🔎 Find a venue"))
+        tap(button("🔎 Research a venue"))
         cancel = button("Cancel")
         tap(button("Back"))
-        self.assertEqual(client.send.call_args.args[1], "KAPPY Merchant Scout")
+        self.assertEqual(client.send.call_args.args[1], "Send a venue name or paste a Google Maps link.")
         tap(cancel)
         self.assertEqual(client.send.call_args.args[1], "That button expired.")
-        tap(button("🔎 Find a venue"))
+        tap(button("🔎 Research a venue"))
         tap(button("Cancel"))
         self.assertEqual(client.send.call_args.args[1], "Search cancelled.")
         message("WAT Chocolate")
-        self.assertEqual(client.send.call_args.args[1], "Tap Find a venue to start.")
-        tap(button("🔎 Find a venue"))
+        self.assertIn("Several branches", client.send.call_args.args[1])
+        message("/start")
+        tap(button("🔎 Research a venue"))
         tap(button("Research modes"))
         tap(button("Information only"))
         message("WAT Chocolate")
@@ -350,7 +368,7 @@ class TelegramDispatchTests(TestCase):
             dispatch(callback_update(token, 1), self.members, client.send, bot)
 
         dispatch(private_update("/start"), self.members, client.send, bot)
-        for label in ("🔎 Find a venue", "Research modes", "Information only", "Back", "Custom"):
+        for label in ("🔎 Research a venue", "Research modes", "Information only", "Back", "Custom"):
             tap(button(label))
         old_back = button("Back")
         tap(button("+ Hours"))
@@ -361,6 +379,31 @@ class TelegramDispatchTests(TestCase):
         tap(button("Back"))
         self.assertIn("Hours", client.send.call_args.args[1])
         self.assertTrue(button("✓ Hours"))
+
+    @patch("catalog.bot.result_photos")
+    @patch("catalog.bot.photo_branches", return_value=[{"name": "Q Specialty Coffee", "address": "12 Street 163"}])
+    @patch("catalog.bot.run_research")
+    def test_get_photos_sends_media_without_gemini_or_result_card(self, run, resolve, photos):
+        from catalog.bot import CatalogChat
+        client = Mock()
+        bot = CatalogChat(client)
+        listing = "https://www.google.com/maps/place/Q+Specialty+Coffee/"
+        for attachments in ([], [photo_fixture(1)]):
+            client.reset_mock()
+            photos.return_value = attachments
+            dispatch(private_update("/start"), self.members, client.send, bot)
+            button = client.send.call_args.args[2][2][0]["callback_data"]
+            dispatch(callback_update(button, 1), self.members, client.send, bot)
+            dispatch(private_update(listing), self.members, client.send, bot)
+            messages = [call.args[1] for call in client.send.call_args_list]
+            self.assertIn("Searching…", messages)
+            empty = "No verified photo found for this branch."
+            self.assertEqual(empty in messages, not attachments)
+            self.assertTrue(all(not body.startswith("☕") for body in messages))
+            self.assertEqual(client.attach.call_count, int(bool(attachments)))
+            client.delete_message.assert_called_once()
+        resolve.assert_called_with(listing, "Phnom Penh")
+        run.assert_not_called()
 
     @patch("catalog.bot.time.sleep")
     @patch("catalog.bot.result_photos")

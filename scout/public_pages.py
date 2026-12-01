@@ -20,6 +20,7 @@ import research
 DENIED = {"PLATFORM_BLOCKED", "RATE_LIMITED", "NEED_LOGIN", "BUSY"}
 MAX_OUTPUT = 160_000
 PAGE_TEXT = 8500
+DIRECT_DENIED = "\0denied"
 PROFILE_HOSTS = {"facebook.com": "Facebook", "instagram.com": "Instagram"}
 
 
@@ -117,6 +118,8 @@ def _direct(url):
         target = parts.path + ("?" + parts.query if parts.query else "")
         connection.request("GET", target, headers={"Accept": "text/html, text/plain", "User-Agent": "KAPPY Scout/1.0"})
         with connection.getresponse() as response:
+            if response.status in {401, 402, 403, 429, 451}:
+                return DIRECT_DENIED
             kind = response.headers.get_content_type()
             if response.status != 200 or kind not in {"text/html", "text/plain", "application/xhtml+xml"}:
                 return ""
@@ -196,7 +199,7 @@ def discover(query, deadline):
     return [item.get("url") for item in _reach("search", query, deadline)]
 
 
-def searx(query, deadline, *, images=False):
+def searx(query, deadline, *, images=False, fail_fast=False):
     endpoint = os.environ.get("KAPPY_SEARCH_URL")
     budget = deadline - time.monotonic()
     if not endpoint or budget <= 0:
@@ -208,6 +211,8 @@ def searx(query, deadline, *, images=False):
         response = research._request_json(research._provider_url(endpoint) + ("&" if urlsplit(endpoint).query else "?")
                                           + urlencode(params), timeout=min(budget, 7))
     except research.ProviderError:
+        if fail_fast:
+            raise
         return []
     rows = response.get("results")
     return [item.get("url") for item in rows[:12] if isinstance(item, dict)] if isinstance(rows, list) else []
@@ -226,7 +231,10 @@ def read(url, deadline):
             body = re.sub(r"!\[[^\]\n]*\]\([^\n)]*\)", "", body)
             body = re.sub(r"\[([^\]\n]+)\]\((https?://[^\n)]*)\)", link_text, body)
             return _text(body)
-    return _invoke([sys.executable, "-m", "scout.public_pages", url], deadline).decode("utf-8", "replace")
+    body = _invoke([sys.executable, "-m", "scout.public_pages", url], deadline).decode("utf-8", "replace")
+    if body == DIRECT_DENIED:
+        raise ReachDenied("PLATFORM_BLOCKED")
+    return body
 
 
 if __name__ == "__main__":

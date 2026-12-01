@@ -93,24 +93,25 @@ cap at the gateway as the existing process cap resets between invocations.
 
 ## Telegram and photos
 
-- `/start` shows **Search venues · Full**, **Information only**, **Image only**, **Custom**, and **Browse batches** in approved
-  private chats. `/search NAME | district=boeung-keng-kang | batch=bkk-20261130-01`
+- `/start` shows **Research a venue**, **Paste a Maps link**, and **Get photos**
+  in approved private chats. **Research modes** includes **Browse batches**.
+  `/search NAME | district=boeung-keng-kang | batch=bkk-20261130-01`
   searches by name or alias. `/maps FULL_URL` also looks up an allowed stored
   Place ID when the full URL contains one. Unsupported links can be retried with
   a name and street. `/batches` lists the most recent eight reviewed batches.
-- Choosing a branch runs the Telegram public-page research pipeline. Full
-  returns confirmed details and a CSV for the selected address. Existing
-  `/research` and batch commands also use the shorter Telegram reply.
+- Choosing a branch runs the Telegram public-page research pipeline. The normal
+  flow returns a compact card with available storefront photos. The `/search`
+  shortcut can still send a CSV brief for the selected address.
 - `/info NAME` uses the same catalog and branch confirmation and replies with
   sourced text only. It skips CSV, image search, and photo delivery.
 - `/images NAME` uses public image discovery without a model call. A Telegram
   attachment requires a reviewed catalog reference or Wikimedia Commons
-  metadata that identifies the branch, creator and supported license.
+  metadata that identifies the storefront, branch, creator and supported license.
   Public images from social networks and other pages can be discovery leads.
 - Register a photo with `venue_catalog photo BRANCH --source PAGE --image HTTPS_IMAGE
   --credit CREDIT --permission LICENSE_OR_PERMISSION_PAGE --license LICENSE`.
-  The operator must independently verify the exact branch, creator, URL and
-  copyright permission. Supported values are `cc0`, `cc-by-4.0`,
+  The operator must verify that the photo shows the exact branch's storefront or
+  exterior, with a confirmed creator, URL and copyright permission. Supported values are `cc0`, `cc-by-4.0`,
   `owner-permission`, and `owner-preview`. Record `owner-preview` for documented
   in-chat preview permission. The bot labels preview rights and includes named
   attribution and license or permission buttons with the photo. The brief CSV

@@ -1,10 +1,10 @@
 import os
 import unittest
-from unittest.mock import patch
+from unittest.mock import MagicMock, patch
 
 from research import research
 from scout.onboarding import EMPTY, Selection, UNREADABLE_MAP
-from scout.telegram_messages import HELP, compact_venue, detail_reply, format_result, parse_message
+from scout.telegram_messages import HELP, compact_venue, detail_reply, expand_maps_share, format_result, parse_message
 
 
 @patch.dict(os.environ, {}, clear=True)
@@ -13,7 +13,7 @@ class TelegramMessageTests(unittest.TestCase):
         venue = research(["WILD Phnom Penh"])["results"][0]["venue"]
         rating = {"rating": 4.5, "attributions": [{"name": "Example provider"}]}
         text = compact_venue(venue, "Phnom Penh", "live", rating)
-        self.assertIn(f"📍 {venue['address']}\nRestaurant\nWalk-in · 08:00–23:30", text)
+        self.assertIn(f"📍 {venue['address']}\nWalk-in · 08:00–23:30", text)
         self.assertIn("\n\n⭐ 4.5 · Google Maps · Example provider", text)
         for omitted in ("Kitchen", "Pet", "Reservations", "https://", venue["id"]):
             self.assertNotIn(omitted, text)
@@ -38,6 +38,20 @@ class TelegramMessageTests(unittest.TestCase):
         self.assertNotIn("https://", menu)
         self.assertEqual(buttons, [[{"text": "Menu source", "url": "https://wild-restaurants.com/phnom-penh/menu/"}]])
         self.assertEqual(detail_reply(venue, "contacts", Selection(("hours",))), ("No verified business contacts.", []))
+
+    @patch("scout.telegram_messages.PublicHTTPSConnection")
+    def test_short_maps_links_follow_only_supported_redirects(self, connect):
+        original = "https://maps.app.goo.gl/fixture"
+        listing = "https://www.google.com/maps/place/Q+Specialty+Coffee/data=!3d11.55713!4d104.92546"
+        response = MagicMock(status=302)
+        connect.return_value.getresponse.return_value.__enter__.return_value = response
+        response.getheader.return_value = listing
+        self.assertEqual(expand_maps_share(original), listing)
+        response.read.assert_not_called()
+        connect.reset_mock()
+        response.getheader.return_value = "https://unrelated.example/somewhere"
+        self.assertEqual(expand_maps_share(original), original)
+        self.assertEqual([call.args[0] for call in connect.call_args_list], ["maps.app.goo.gl"])
 
     def test_accepts_plain_batch_khmer_and_full_maps_link(self):
         maps = "https://www.google.com/maps/search/?api=1&query=WILD+Phnom+Penh+Street+830"

@@ -3,7 +3,7 @@ import os
 from pathlib import Path
 import time
 import unittest
-from unittest.mock import patch
+from unittest.mock import Mock, patch
 
 import research
 from scout import onboarding, public_pages
@@ -125,7 +125,8 @@ class OnboardingTests(unittest.TestCase):
         self.assertEqual(row["venue"]["address"], "#22 Street 240, Phnom Penh")
         self.assertEqual(seen, [(Q_URL, CUP_URL), (Q_URL, CUP_URL, Q_MENU)])
         self.assertEqual([call.args[0] for call in read.call_args_list], [Q_URL, MISSING, CUP_URL, Q_MENU])
-        self.assertIn("ភ្នំពេញ", discover.call_args.args[0])
+        self.assertIn("#22 Street 240", discover.call_args.args[0])
+        self.assertIn("Menu and prices", discover.call_args.args[0])
         fallback.assert_called_once()
         self.assertEqual(row["venue"]["fields"][0]["quote"], HOURS)
         reply, = format_result(result, selection=selected)
@@ -193,6 +194,159 @@ class OnboardingTests(unittest.TestCase):
                                             LOCALITY, selection)["results"]
         self.assertEqual(matched["venue"]["mapsUrl"], listing)
         self.assertEqual(other["status"], "unverified")
+        self.assertEqual(onboarding.maps_pin(listing), (11.55713, 104.92546))
+        self.assertFalse(onboarding.maps_pin("https://www.google.com/maps/place/Q+Specialty+Coffee/@11.55713,104.92546,19z"))
+        self.assertFalse(onboarding.maps_pin(listing.replace("www.google.com", "www.google.com.invalid")))
+
+    def test_homonyms_at_named_locations_stay_separate_and_choosable(self):
+        left = "Aeon Mall Sen Sok, Khan Sen Sok, Phnom Penh"
+        right = "Chip Mong Mall, Khan Mean Chey, Phnom Penh"
+        wrong_hours = "Opening hours: 03:00–04:00"
+        sources = {
+            1: doc(1, Q_URL, f"{Q}\n{left}\n{HOURS}"),
+            2: doc(2, "https://unrelated.example/shop", f"{Q}\n{right}\nOpening hours: 09:00–20:00"),
+            3: doc(3, "https://directory.example/list", f"{Q}\n{left}\n{Q}\n{right}\n{wrong_hours}"),
+        }
+        model = {"candidates": [
+            candidate(1, Q, left, claim(1, "regular_hours", "07:00–18:00", HOURS),
+                      claim(3, "regular_hours", "03:00–04:00", wrong_hours)),
+            candidate(2, Q, right, claim(2, "regular_hours", "09:00–20:00", "Opening hours: 09:00–20:00")),
+        ]}
+        selection = onboarding.Selection(("address", "hours"))
+        venues = onboarding._evidence_groups(model, sources, Q, LOCALITY, selection, ())
+        self.assertEqual([venue["address"] for venue in venues], [left, right])
+        self.assertEqual([venue["fields"][0]["value"] for venue in venues], ["07:00–18:00", "09:00–20:00"])
+        self.assertEqual(len(venues[0]["fields"]), 1)
+        chosen, = onboarding._evidence_groups(model, sources, f"{Q}, {right}", LOCALITY, selection, ())
+        self.assertEqual(chosen["address"], right)
+
+    def test_equal_street_numbers_in_different_cities_do_not_merge(self):
+        left = "#12 Street 163, Phnom Penh, Cambodia"
+        right = "#12 Street 163, Siem Reap, Cambodia"
+        sources = {1: doc(1, Q_URL, f"{Q}\n{left}"), 2: doc(2, CUP_URL, f"{Q}\n{right}")}
+        model = {"candidates": [candidate(1, Q, left), candidate(2, Q, right)]}
+        selection = onboarding.Selection(("address",))
+        venues = onboarding._evidence_groups(model, sources, Q, "Cambodia", selection, ())
+        self.assertEqual([venue["address"] for venue in venues], [left, right])
+        chosen, = onboarding._evidence_groups(model, sources, f"{Q}, {right}", "Cambodia", selection, ())
+        self.assertEqual(chosen["address"], right)
+
+    def test_same_street_address_with_distinct_sites_never_shares_branch_details(self):
+        left = "Unit A1, East Mall, #12 Street 163, Phnom Penh"
+        right = "Unit B2, West Mall, #12 Street 163, Phnom Penh"
+        west_hours = "Opening hours: 09:00–20:00"
+        sources = {
+            1: doc(1, Q_URL, f"{Q}\n{left}\n{HOURS}"),
+            2: doc(2, Q_MENU, f"{Q}\n{right}\n{west_hours}"),
+            3: doc(3, "https://directory.example/locations",
+                   f"{Q}, {left}\n{Q}, {right}, {west_hours}"),
+        }
+        model = {"candidates": [
+            candidate(1, Q, left, claim(1, "regular_hours", "07:00–18:00", HOURS),
+                      claim(2, "regular_hours", "09:00–20:00", west_hours),
+                      claim(3, "regular_hours", "09:00–20:00", f"{right}, {west_hours}")),
+            candidate(2, Q, right, claim(2, "regular_hours", "09:00–20:00", west_hours)),
+        ]}
+        selection = onboarding.Selection(("address", "hours"))
+        venues = onboarding._evidence_groups(model, sources, Q, LOCALITY, selection, ())
+        self.assertEqual([venue["address"] for venue in venues], [left, right])
+        self.assertEqual([[field["value"] for field in venue["fields"]] for venue in venues],
+                         [["07:00–18:00"], ["09:00–20:00"]])
+        chosen, = onboarding._evidence_groups(model, sources, f"{Q}, {right}", LOCALITY, selection, ())
+        self.assertEqual(chosen["address"], right)
+        unscoped = "#12 Street 163, Phnom Penh"
+        sources[4] = doc(4, "https://directory.example/q", f"{Q}\n{unscoped}")
+        model["candidates"].append(candidate(4, Q, unscoped))
+        self.assertFalse(onboarding._evidence_groups(model, sources, Q, LOCALITY, selection, ()))
+
+    def test_photos_only_keeps_two_grounded_units_at_same_address(self):
+        left = "Unit A1, East Mall, #12 Street 163, Phnom Penh"
+        right = "Unit B2, West Mall, #12 Street 163, Phnom Penh"
+        with (patch.dict(os.environ, {"KAPPY_OFFICIAL_DOMAINS": "q.example"}),
+              patch.object(public_pages, "discover", return_value=[Q_URL]),
+              patch.object(public_pages, "read", return_value=f"{Q}, {left}\n{Q}, {right}")):
+            branches = onboarding.photo_branches(Q, LOCALITY)
+            chosen = onboarding.photo_branches(f"{Q}, {right}", LOCALITY)
+        self.assertEqual([item["address"] for item in branches], [left, right])
+        self.assertEqual([item["address"] for item in chosen], [right])
+
+    def test_public_maps_place_id_requires_independent_evidence(self):
+        place_id = "Fixture_ID-163"
+        sources = {1: doc(1, Q_URL, f"{Q}\n{Q_ADDRESS}\nPlace ID: {place_id}")}
+        model = {"candidates": [candidate(1, Q, Q_ADDRESS)]}
+        selection = onboarding.Selection(("address",))
+        venue, = onboarding._evidence_groups(model, sources, Q, LOCALITY, selection, (), place_id=place_id)
+        self.assertEqual(venue["address"], Q_ADDRESS)
+        for wrong in ("Fixture_ID-16", "fixture_other"):
+            self.assertFalse(onboarding._evidence_groups(model, sources, Q, LOCALITY, selection, (), place_id=wrong))
+
+    def test_photos_only_reads_exact_branch_without_model(self):
+        pin = "11.55713,104.92546"
+        place_id = "Fixture_ID-163"
+        link = "https://www.google.com/maps/place/Q+Specialty+Coffee/data=!3d11.55713!4d104.92546"
+        urls = [Q_URL, "https://directory.example/q", CUP_URL]
+        pin_label = f"{pin} Place ID: {place_id}"
+        bodies = dict(zip(urls, (f"{Q}\n{Q_ADDRESS}\n{pin_label}", f"{Q}\n{Q_ALIAS}\n{pin_label}",
+                                 f"CUP Specialty Coffee\n#29 Street 188, Phnom Penh\n{pin_label}")))
+        with (patch.object(public_pages, "discover", return_value=urls),
+              patch.object(public_pages, "read", side_effect=lambda url, _: bodies[url]),
+              patch.object(research, "_ask_model") as extract):
+            self.assertEqual(onboarding.photo_branches(link + f"?query_place_id={place_id}", LOCALITY),
+                             [{"name": Q, "address": Q_ADDRESS}])
+            self.assertEqual(onboarding.photo_branches(link + "?query_place_id=Fixture_WRONG", LOCALITY), [])
+            self.assertEqual(onboarding.photo_branches(link.replace("11.55713", "11.56713"), LOCALITY), [])
+            extract.assert_not_called()
+
+    def test_second_pass_upgrades_reported_walk_in_with_official_quote(self):
+        reported = "https://directory.example/q"
+        body = f"{Q}\n{Q_ADDRESS}\n{HOURS}\n" + "Venue information. " * 6
+        extraction = [{"candidates": [candidate(source, Q, Q_ADDRESS, claim(source, "regular_hours",
+                        "07:00–18:00", HOURS))]} for source in (1, 2)]
+        progress = Mock()
+        with (patch.dict(os.environ, {"KAPPY_OFFICIAL_DOMAINS": "q.example"}),
+              patch.object(public_pages, "discover", side_effect=[[reported], [Q_URL]]) as discover,
+              patch.object(public_pages, "searx", return_value=[]),
+              patch.object(public_pages, "read", return_value=body),
+              patch.object(research, "_ask_model", side_effect=extraction) as model):
+            row, = onboarding.run([Q], LOCALITY, onboarding.Selection(("hours",)), progress=progress)["results"]
+        progress.assert_called_once_with()
+        self.assertEqual(model.call_count, 2)
+        self.assertIn("#22 Street 240", discover.call_args.args[0])
+        self.assertEqual(row["venue"]["fields"][0]["status"], "official")
+
+    def test_full_with_official_walk_in_does_not_search_for_missing_optional_fields(self):
+        body = f"{Q}\n{Q_ADDRESS}\n{HOURS}\n" + "Venue information. " * 6
+        extraction = {"candidates": [candidate(1, Q, Q_ADDRESS, claim(1, "regular_hours", "07:00–18:00", HOURS))]}
+        progress = Mock()
+        with (patch.dict(os.environ, {"KAPPY_OFFICIAL_DOMAINS": "q.example"}),
+              patch.object(public_pages, "discover", return_value=[Q_URL]) as discover,
+              patch.object(public_pages, "read", return_value=body),
+              patch.object(research, "_ask_model", return_value=extraction) as model):
+            row, = onboarding.run([Q], LOCALITY, onboarding.FULL, progress=progress)["results"]
+        self.assertEqual(row["status"], "matched")
+        discover.assert_called_once()
+        model.assert_called_once()
+        progress.assert_not_called()
+
+    def test_denied_search_is_not_retried_in_same_batch(self):
+        denied = research.ProviderError("Configured provider is rate limited")
+        with (patch.object(public_pages, "discover", return_value=[]),
+              patch.object(research, "_request_json", side_effect=denied) as search,
+              patch.object(research, "_ask_model") as model):
+            onboarding.run([Q, "Sample Bean"], LOCALITY, onboarding.INFO)
+        search.assert_called_once()
+        model.assert_not_called()
+
+    def test_direct_reader_denial_blocks_same_host_for_the_batch(self):
+        aliases = [Q_URL, "https://www.q.example/another-page"]
+        with (patch.object(public_pages, "discover", return_value=aliases),
+              patch.object(public_pages, "searx", return_value=[]),
+              patch.object(public_pages, "_reach", return_value=[]),
+              patch.object(public_pages, "_invoke", return_value=public_pages.DIRECT_DENIED.encode()) as invoke,
+              patch.object(research, "_ask_model") as model):
+            onboarding.run([Q, "Sample Bean"], LOCALITY, onboarding.INFO)
+        invoke.assert_called_once()
+        model.assert_not_called()
 
     def test_optional_fallback_without_agent_and_no_extraction_for_unreadable_pages(self):
         del os.environ["KAPPY_AGENT_REACH_BIN"]
@@ -213,7 +367,8 @@ class OnboardingTests(unittest.TestCase):
     def test_agent_configured_but_unavailable_uses_searx_and_direct_reader(self):
         body = f"{Q}\n{Q_ADDRESS}\n{HOURS}\n" + "More real venue text. " * 5
         model_output = {"candidates": [candidate(1, Q, Q_ADDRESS, claim(1, "regular_hours", "07:00–18:00", HOURS))]}
-        with (patch.object(public_pages, "_invoke", side_effect=[b"", b"", body.encode()]) as invoke,
+        with (patch.dict(os.environ, {"KAPPY_OFFICIAL_DOMAINS": "q.example"}),
+              patch.object(public_pages, "_invoke", side_effect=[b"", b"", body.encode()]) as invoke,
               patch.object(public_pages, "searx", return_value=[Q_URL]) as fallback,
               patch.object(research, "_ask_model", return_value=model_output)):
             result = onboarding.run([Q], LOCALITY, onboarding.Selection(("hours",)))

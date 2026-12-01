@@ -28,7 +28,7 @@ def limited(key, cap, seconds=60):
     return entry.count > cap
 
 
-def run_research(user, inputs, locality="Phnom Penh", *, independent_sources=False, selection=None):
+def run_research(user, inputs, locality="Phnom Penh", *, independent_sources=False, selection=None, progress=None):
     generation = Access.active_generation(user) if user.is_authenticated else None
     if generation is None:
         raise RequestProblem(403, "An approved Scout membership is required.")
@@ -42,7 +42,7 @@ def run_research(user, inputs, locality="Phnom Penh", *, independent_sources=Fal
     try:
         if selection is not None:
             from .onboarding import run
-            result = run(inputs, locality, selection)
+            result = run(inputs, locality, selection, progress=progress)
         else:
             result = (research.research(inputs, locality, independent_sources=True) if independent_sources
                       else research.research(inputs, locality))

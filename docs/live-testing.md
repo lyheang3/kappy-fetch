@@ -44,6 +44,19 @@ These two cases require room for four model calls. All four reference cases requ
 
 Each JSON line contains one case with its shared public excerpts, validated outputs and changed fields. A case with no search evidence costs zero model calls. If both models abstain, the report records that neither validated a branch. Review branch addresses, record keys, citations and missing fields against the excerpts. Agreement on a wrong branch is still a failure.
 
+### Compare Telegram extraction on frozen pages
+
+Save a local JSON array with up to ten cases. Each case needs `input` (a venue name or full Maps listing URL) and `sources` (up to six independently permitted public HTTPS pages). Each source needs a unique integer `id`, a `url` and the captured page text as `snippet`. The optional `locality` defaults to Phnom Penh. Put independently reviewed outcomes such as the correct branch address, supported hours or expected abstention in an `expected` object. The script includes those notes in the report without sending them to either model.
+
+With the approved proxy, operator-selected baseline and sufficient call cap configured, run:
+
+```sh
+.venv/bin/python compare_models.py --telegram-cases /path/to/frozen-cases.json \
+  --with-model gemini-4-hydrogen-high
+```
+
+Five cases with captured evidence need room for ten model calls. The CLI uses the exact configured aliases, the same Telegram extraction policy and page text for both models, and the normal Telegram evidence validator. It makes no discovery or photo calls. Each result includes elapsed milliseconds, candidate JSON validity and token counts when the proxy reports them. Review exact branch identity, supported fields and correct abstention against the expected notes. To measure fetching depth separately, use the same model on two snapshots of a case, one with the first-pass sources and one including the additional permitted sources.
+
 
 ## Local provider example
 

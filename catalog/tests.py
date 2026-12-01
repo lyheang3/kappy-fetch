@@ -181,7 +181,7 @@ class CatalogTests(TestCase):
         branch = self.add_branch()
         run.return_value = research.research(["WAT Chocolate BKK1, #64 Street 360, Phnom Penh"])
         self.message("/start")
-        self.click(self.buttons()["🔎 Find a venue"])
+        self.click(self.buttons()["🔎 Research a venue"])
         self.message("WAT")
 
         _, reply, keyboard = self.client_api.send.call_args.args
@@ -193,18 +193,32 @@ class CatalogTests(TestCase):
         self.client_api.attach.assert_not_called()
 
     @patch("catalog.bot.run_research")
-    def test_unique_fuzzy_match_and_filtered_miss_need_confirmation(self, run):
+    def test_fuzzy_match_falls_back_and_filtered_miss_needs_confirmation(self, run):
         self.add_branch()
-        self.message("/start")
-        self.click(self.buttons()["🔎 Find a venue"])
+        run.return_value = {"mode": "live", "results": [{"status": "unverified", "input": "Chocolate"}]}
         self.message("Chocolate")
-        self.assertIn("WAT Chocolate · #64 Street 360", self.buttons())
-        run.assert_not_called()
-        self.click(self.buttons()["Try again"])
+        self.assertNotIn("WAT Chocolate · #64 Street 360", self.buttons())
+        self.assertEqual(run.call_args.args[1], ["Chocolate"])
         self.message("WAT | district=daun-penh")
         self.assertIn("No verified catalog match", self.client_api.send.call_args.args[1])
         self.assertIn("Search outside these filters", self.buttons())
+        run.assert_called_once()
+
+    @patch("catalog.bot.run_research")
+    def test_pasted_pin_is_kept_for_public_research_and_same_names_offer_addresses(self, run):
+        self.add_branch()
+        other, _ = self.add_lead(source_id="wat:other", batch="other", address="#48 Street 440")
+        review_lead(other.pk, "Independent business with the same name.", branch_key="wat-other",
+                    evidence="https://other-venue.example/about")
+        listing = "https://www.google.com/maps/place/WAT+Chocolate/data=!3d11.55713!4d104.92546"
+        run.return_value = {"mode": "live", "results": [{"status": "unverified", "input": listing}]}
+        self.message("WAT Chocolate")
+        self.assertIn("#64 Street 360", " ".join(self.buttons()))
+        self.assertIn("#48 Street 440", " ".join(self.buttons()))
         run.assert_not_called()
+        self.message(listing)
+        self.assertEqual(run.call_args.args[1], [listing])
+        self.assertIn("couldn’t confirm", self.client_api.send.call_args.args[1])
 
     @patch("catalog.bot.run_research")
     def test_branch_closed_during_research_does_not_send_a_result(self, run):
@@ -215,7 +229,7 @@ class CatalogTests(TestCase):
 
         run.side_effect = close_during_research
         self.message("/start")
-        self.click(self.buttons()["🔎 Find a venue"])
+        self.click(self.buttons()["🔎 Research a venue"])
         self.message("WAT")
         self.assertIn("no longer available", self.client_api.send.call_args.args[1])
         self.client_api.attach.assert_not_called()
@@ -245,7 +259,7 @@ class CatalogTests(TestCase):
         Access.objects.create(user=other, state="active")
         members = {41: self.user.pk, 42: other.pk}
         self.message("/start")
-        self.click(self.buttons()["🔎 Find a venue"])
+        self.click(self.buttons()["🔎 Research a venue"])
         self.click(self.buttons()["Research modes"])
         self.click(self.buttons()["Custom"])
         initial = self.buttons()
@@ -267,7 +281,6 @@ class CatalogTests(TestCase):
         from scout.onboarding import Selection
         self.click(run_button)
         self.message("WAT")
-        self.click(next(iter(self.buttons().values())))
         self.assertEqual(run.call_args.kwargs["selection"], Selection(("hours",), True))
         reply = self.client_api.send.call_args.args[1]
         self.assertNotIn("Street 360", reply)
@@ -315,7 +328,7 @@ class CatalogTests(TestCase):
     @patch("catalog.images.research._request_json")
     def test_open_image_candidates_require_exact_location_and_reuse_metadata(self, request, _searx, _discover):
         from .images import find_images
-        metadata = {"ImageDescription": {"value": "WAT Chocolate, #64 Street 360, Phnom Penh"},
+        metadata = {"ImageDescription": {"value": "Storefront of WAT Chocolate, #64 Street 360, Phnom Penh"},
                     "Artist": {"value": "<a>Test Author</a>"},
                     "LicenseUrl": {"value": "https://creativecommons.org/licenses/by/4.0/"}}
         image = {"mime": "image/jpeg", "url": "https://upload.wikimedia.org/wikipedia/commons/test.jpg",
@@ -336,7 +349,7 @@ class CatalogTests(TestCase):
                                 "Example", "https://creativecommons.org/licenses/by/4.0/", "cc-by-4.0")
         self.message("/images WAT")
         self.click(next(iter(self.buttons().values())))
-        self.assertEqual(self.client_api.send.call_args.args[1], "I couldn’t confirm a photo for this branch.")
+        self.assertEqual(self.client_api.send.call_args.args[1], "No verified photo found for this branch.")
         images.assert_called_once()
         self.client_api.attach.assert_not_called()
         model.assert_not_called()
@@ -436,7 +449,7 @@ class CatalogTests(TestCase):
         first, menu, _ = [json.loads(call.args[0].data) for call in request.call_args_list]
         self.assertIn("callback_query", first["allowed_updates"])
         self.assertEqual([row[0]["text"] for row in menu["reply_markup"]["inline_keyboard"]],
-                         ["🔎 Find a venue"])
+                         ["🔎 Research a venue", "📍 Paste a Maps link", "📷 Get photos"])
 
     def test_queue_writes_spreadsheet_safe_csv(self):
         self.add_lead(name="=1+1")

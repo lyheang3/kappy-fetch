@@ -1,5 +1,31 @@
 # Merchant Scout release checkpoints
 
+## Private Telegram research on main — 2026-12-01, Phnom Penh
+
+The new flow accepts a venue name or Maps link directly. It offers three
+actions on Home, keeps one temporary search status, and shows a compact result
+with contacts, menu and other details on demand. Branch selection uses known
+listing IDs, corroborated pins and addresses. Separate venues can share a
+brand or a name. A spelling or neighborhood alias does not create a new
+location. Storefront delivery uses reviewed references or licensed exterior
+evidence. Google Maps remains a link or independently configured rating.
+
+Local checks used empty environments and disposable data.
+
+| Command | Result |
+| --- | --- |
+| `.venv/bin/python -m unittest discover -s tests -q` | 100 passed. |
+| `.venv/bin/python manage.py test catalog scout -v 1` | 73 passed with SQLite and disposable PostgreSQL 16.16 over a private Unix socket. |
+| `.venv/bin/python tests/run_pilot_browser.py` | Pinned Chromium passed authenticated desktop and mobile, accessibility, mock Places photos, PWA, restart and recovery checks. |
+| `python3 scripts/handoff_preflight.py` and `python3 .agents/skills/kappy-venue-research/scripts/check_batch.py --self-test` | All 12 workbook keys match. All 21 evidence cases passed. |
+| `.venv/bin/python manage.py makemigrations --check --dry-run` and `git diff --check` | No migration or whitespace changes required. |
+
+The original Q screenshot URL was unavailable. Coverage uses a synthetic
+paste-once Maps listing and approved photo fixtures. There is an operator-only
+frozen-evidence model comparison. No model switch or paid comparison was
+performed. The Dell release is gated on successful GitHub checks for the
+exact main commit and on the bot's first valid Telegram poll.
+
 ## Web, Telegram and file audit — 2026-11-30, Phnom Penh
 
 Audited the local checkout based on `003a01c` on `kappy/telegram-button-redesign`.

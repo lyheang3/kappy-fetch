@@ -40,6 +40,16 @@ def _message_id(result):
     return result.get("message_id") if isinstance(result, dict) and type(result.get("message_id")) is int else None
 
 
+def _validate_text(text):
+    if not isinstance(text, str) or not 1 <= len(text) <= 4096 or not text.strip():
+        raise TelegramError("The reply must contain between 1 and 4096 Telegram text units.")
+    try:
+        if len(text.encode("utf-16-le")) > 8192:
+            raise TelegramError("The reply exceeds the Telegram text limit.")
+    except UnicodeEncodeError:
+        raise TelegramError("The reply contains invalid Unicode text.") from None
+
+
 def _valid_attachment(content, caption, parse_mode):
     if (not isinstance(content, bytes) or not 1 <= len(content) <= MAX_ATTACHMENT
             or not isinstance(caption, str) or parse_mode not in (None, "HTML")):
@@ -113,13 +123,7 @@ class TelegramClient:
     def send(self, chat_id, text, keyboard=None):
         if not _private_chat(chat_id):
             raise TelegramError("A numeric private chat ID is required.")
-        if not isinstance(text, str) or not 1 <= len(text) <= 4096 or not text.strip():
-            raise TelegramError("The reply must contain between 1 and 4096 Telegram text units.")
-        try:
-            if len(text.encode("utf-16-le")) > 8192:
-                raise TelegramError("The reply exceeds the Telegram text limit.")
-        except UnicodeEncodeError:
-            raise TelegramError("The reply contains invalid Unicode text.") from None
+        _validate_text(text)
         payload = {"chat_id": chat_id, "text": text, "protect_content": True,
                    "link_preview_options": {"is_disabled": True}}
         if keyboard:
@@ -128,6 +132,24 @@ class TelegramClient:
         if (message_id := _message_id(result)) is None:
             raise TelegramError("Telegram did not confirm message delivery.")
         return message_id
+
+    def edit_text(self, chat_id, message_id, text):
+        if not _private_chat(chat_id) or type(message_id) is not int or message_id < 1:
+            raise TelegramError("A private chat and message are required to edit text.")
+        _validate_text(text)
+        result = self._post("editMessageText", {
+            "chat_id": chat_id, "message_id": message_id, "text": text,
+            "link_preview_options": {"is_disabled": True},
+        }, timeout=8)
+        if _message_id(result) != message_id:
+            raise TelegramError("Telegram did not confirm the text change.")
+
+    def delete_message(self, chat_id, message_id):
+        if not _private_chat(chat_id) or type(message_id) is not int or message_id < 1:
+            raise TelegramError("A private chat and message are required for deletion.")
+        result = self._post("deleteMessage", {"chat_id": chat_id, "message_id": message_id}, timeout=8)
+        if result is not True:
+            raise TelegramError("Telegram did not confirm message deletion.")
 
     def edit_keyboard(self, chat_id, message_id, keyboard):
         if not _private_chat(chat_id) or type(message_id) is not int or message_id < 1:

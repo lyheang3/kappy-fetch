@@ -2,7 +2,7 @@
 from dataclasses import dataclass
 import re
 import time
-from urllib.parse import unquote, urlsplit
+from urllib.parse import parse_qs, unquote, urlencode, urlsplit
 
 import research
 from . import public_pages
@@ -18,12 +18,18 @@ GROUPS = {
 EMPTY = "I couldn’t confirm the requested venue details."
 UNREADABLE_MAP = "Send the venue name or a full Google Maps link that includes its name."
 NUMBERED_ADDRESS = re.compile(r"(?<![\w.])(?:#|no\.?\s+|house\s+|ផ្ទះ(?:លេខ)?\s*)?"
-                              r"(\d+[a-z]?)\s*,?\s*(?:street|st|road|rd|ផ្លូវ)\.?\s*(\d+[a-z]?)\b", re.I)
+                              r"(\d+[a-z]{0,3})\s*,?\s*(?:street|st|road|rd|ផ្លូវ)\.?\s*(\d+[a-z]?)\b", re.I)
 PIN = re.compile(r"(?<![\d.])(-?\d{1,2}\.\d{5,})\s*,\s*(-?\d{1,3}\.\d{5,})(?![\d.])")
 SHARED = re.compile(r"(?:\ball (?:our )?(?:locations|branches|stores)\b|"
                     r"\b(?:menu|prices) (?:is |are )?available at every (?:location|branch|store)\b)", re.I)
 MAP_PIN = re.compile(r"!3d(-?\d{1,2}\.\d+)!4d(-?\d{1,3}\.\d+)")
 SOCIAL_LINE = re.compile(r"^(?:Facebook|Instagram):[ \t]+(https://\S+)[ \t]*$", re.I | re.M)
+PLACE_WORD = re.compile(r"\b(?:street|st|rue|road|rd|avenue|ave|boulevard|quay|mall|market|hotel|tower|building)\b|ផ្លូវ|អគារ")
+STREET_WORD = re.compile(r"\b(?:street|st|rue|road|rd|avenue|ave|boulevard)\b")
+BUILDING_WORD = re.compile(r"\b(?:mall|market|hotel|tower|building)\b|អគារ")
+UNIT_WORD = re.compile(r"\b(?:unit|suite|shop|lot)\s+([a-z]*\d\w*|[a-z])\b")
+KNOWN_CITIES = ("phnom penh", "siem reap", "battambang")
+PLACE_ID = re.compile(r"[A-Za-z0-9_-]{5,255}")
 
 
 @dataclass(frozen=True)
@@ -43,7 +49,10 @@ IMAGES = Selection(("images",))
 
 def street_address(value):
     marker = NUMBERED_ADDRESS.search(value)
-    return tuple(number.lower() for number in marker.groups()) if marker else ()
+    if not marker:
+        return ()
+    return tuple("".join(str(int(char)) if char.isdecimal() else char.lower() for char in number)
+                 for number in marker.groups())
 
 
 def _pin(value):
@@ -53,27 +62,78 @@ def _pin(value):
     return ()
 
 
+def _maps_listing(value):
+    if research.parse_input(value)[0] != "maps":
+        return None
+    return urlsplit(research._public_url(value if "://" in value else "https://" + value))
+
+
+def maps_pin(value):
+    """Read coordinates attached to a listing, rather than its map viewport."""
+    listing = _maps_listing(value)
+    match = MAP_PIN.search(unquote(listing.path)) if listing else None
+    return _pin(",".join(match.groups())) if match else ()
+
+
+def _maps_place_id(listing):
+    if listing:
+        value = (parse_qs(listing.query, max_num_fields=40).get("query_place_id") or [""])[0]
+        if PLACE_ID.fullmatch(value):
+            return value
+    return ""
+
+
+def _named_site(address):
+    first = research._norm(address.split(",", 1)[0])
+    if PLACE_WORD.search(first):
+        return "".join(STREET_WORD.sub("", first).split())
+    return ""
+
+
+def site_identity(address):
+    """Ground an explicitly named building or unit at a shared street address."""
+    segments = [research._norm(part) for part in NUMBERED_ADDRESS.sub("", address).split(",")]
+    building = next((part for part in segments if BUILDING_WORD.search(part)), "")
+    unit = UNIT_WORD.search(" ".join(segments))
+    return building.replace(" ", ""), unit[1] if unit else ""
+
+
+def _different_site(left, right):
+    return any(a and b and a != b for a, b in zip(left, right))
+
+
+def _city(address):
+    return next((city for city in KNOWN_CITIES if _contains(research._area_text(address), city)), "")
+
+
 def _contains(text, phrase):
     phrase = research._norm(phrase)
     return bool(phrase) and f" {phrase} " in f" {research._norm(text)} "
 
 
-def _branch_blocks(body, venue_name, address, pin, quote=""):
+def _branch_blocks(body, venue_name, address, pin, quote="", *, alternatives=()):
     marker = street_address(address)
     blocks = body.splitlines() or [body]
     street_markers = {street_address(match[0]) for match in NUMBERED_ADDRESS.finditer(body)}
     pins = {_pin(match[0]) for match in PIN.finditer(body)} - {()}
+    site = site_identity(address)
     if not (_contains(body, venue_name) and (_contains(body, address)
-            or marker and marker in street_markers or pin and pin in pins)):
+            or marker and marker in street_markers and (not any(site) or site_identity(body) == site)
+            or pin and pin in pins)):
         return []
-    if len(street_markers) < 2 and len(pins) < 2:
+    visible_alternatives = [other for other in alternatives if _contains(body, other)]
+    if len(street_markers) < 2 and len(pins) < 2 and not visible_alternatives:
         return [body]
     # On location lists, require the quote itself to carry the branch marker.
-    if quote and not (marker and street_address(quote) == marker or pin and _pin(quote) == pin
-                      or _contains(quote, address)):
+    shared_marker = any(marker and street_address(other) == marker for other in visible_alternatives)
+
+    def identifies(block):
+        return (_contains(block, address) or pin and _pin(block) == pin
+                or marker and street_address(block) == marker and not shared_marker)
+
+    if quote and not identifies(quote):
         return []
-    return [line for line in blocks if _contains(line, address) or marker and street_address(line) == marker
-            or pin and _pin(line) == pin]
+    return [line for line in blocks if identifies(line)]
 
 
 def _source(item, docs):
@@ -103,37 +163,62 @@ def _business_profiles(venue, group):
     return list(profiles.values())
 
 
-def _evidence_groups(model, docs, query, locality, selection, map_pin):
+def _evidence_groups(model, docs, query, locality, selection, map_pin, *, place_id=""):
     groups = []
     explicit = street_address(query)
+    requested_address = query.partition(",")[2].strip()
+    requested_site = site_identity(requested_address)
+    address_key = research._area_text(research._address_key(requested_address)) if "," in requested_address else ""
+    alternatives = set()
     for item in model["candidates"][:24]:
         if not isinstance(item, dict):
             continue
         name = research._trim(item.get("name"), 110)
         address = research._trim(item.get("address"), 200)
         src = _source(item, docs)
-        if not (src and research._name_matches(query, name) and research._locality_matches(locality, address, name)
+        if not (src and research._name_matches(query, name) and research._locality_matches(locality, address, "")
                 and _contains(src["snippet"], name) and _contains(src["snippet"], address)):
             continue
         marker = street_address(address)
+        site = _named_site(address)
+        site_key = site_identity(address)
+        city = _city(address)
         pin = _pin(research._trim(item.get("pin")))
         if pin and not any(_pin(match[0]) == pin for match in PIN.finditer(src["snippet"])):
             pin = ()
         location_blocks = _branch_blocks(src["snippet"], name, address, pin)
         if not any(_contains(block, name) and _contains(block, address) for block in location_blocks):
             continue
-        if explicit and explicit != marker or map_pin and pin and map_pin != pin:
+        if place_id and not any(_has_place_id(block, place_id) for block in location_blocks):
             continue
-        if not explicit and not map_pin and not research._address_matches(query, address, name):
+        alternatives.add(address)
+        if map_pin and pin != map_pin:
+            continue
+        if not map_pin and explicit and explicit != marker:
+            continue
+        if not map_pin and any(a and a != b for a, b in zip(requested_site, site_key)):
+            continue
+        if (address_key and not map_pin and not explicit
+                and not _contains(research._area_text(research._address_key(address)), address_key)):
+            continue
+        comparable_address = address
+        if explicit and (numbered := NUMBERED_ADDRESS.search(address)):
+            comparable_address = address[numbered.start():]
+        if not map_pin and not research._address_matches(query, comparable_address, name):
+            continue
+        if not (marker or pin or site):
             continue
         group = next((row for row in groups if research._norm(row["name"]) == research._norm(name)
+                      and (not city or not row["city"] or city == row["city"])
+                      and site_key == row["site_key"]
                       and (not marker or not row["marker"] or marker == row["marker"])
                       and (not pin or not row["pin"] or pin == row["pin"])
                       and ((marker and marker == row["marker"]) or (pin and pin == row["pin"])
-                           or research._norm(address) == research._norm(row["address"]))), None)
+                           or research._address_key(address) == research._address_key(row["address"]))), None)
         if group is None:
             group = {"name": name, "address": address, "addresses": set(), "marker": marker, "pin": pin,
-                     "primary": item, "pages": [], "claims": [], "contacts": []}
+                     "site": site, "site_key": site_key, "city": city, "primary": item,
+                     "pages": [], "claims": [], "contacts": []}
             groups.append(group)
         group["marker"] = group["marker"] or marker
         group["pin"] = group["pin"] or pin
@@ -146,27 +231,16 @@ def _evidence_groups(model, docs, query, locality, selection, map_pin):
                     if isinstance(value, dict) and value not in group[kind]:
                         group[kind].append(value)
 
-    credible = [group for group in groups if group["marker"] or group["pin"]]
-    if explicit or map_pin:
-        groups = [group for group in groups
-                  if (not explicit or group["marker"] == explicit)
-                  and (not map_pin or not group["pin"] or group["pin"] == map_pin)]
-        if map_pin and not explicit:
-            groups = [group for group in groups if group["pin"] == map_pin]
-    if len(groups) > 1:
-        # A second neighborhood or an uncorroborated address cannot create a branch.
-        groups = credible if not (explicit or map_pin) else [group for group in groups if group in credible]
-        if len(groups) > 1 and not all(
-                (left["marker"] and right["marker"] and left["marker"] != right["marker"]
-                 and not (left["pin"] and left["pin"] == right["pin"]))
-                or (left["pin"] and right["pin"] and left["pin"] != right["pin"]
-                    and (not left["marker"] or not right["marker"] or left["marker"] != right["marker"]))
-                for index, left in enumerate(groups) for right in groups[index + 1:]):
-            return []
+    # A second neighborhood alone cannot create a branch. Ambiguous pins at the same address
+    # also have no safe choice to show.
+    if not all(_distinct_branch(left, right) for index, left in enumerate(groups) for right in groups[index + 1:]):
+        return []
 
     venues = []
+    official = research._official_domains()
     for group in groups:
         primary = group["primary"]
+        other_addresses = alternatives - group["addresses"]
         pinned_domains = {research._trusted_domain(page["url"]) for page in group["pages"]}
 
         def source_for(item, documents, name, address):
@@ -180,27 +254,30 @@ def _evidence_groups(model, docs, query, locality, selection, map_pin):
             key = item.get("field")
             host = research._trusted_domain(source["url"])
             if key in ("menu_items", "price_examples") and SHARED.search(quote):
-                if host in pinned_domains and host in research._official_domains() and _contains(body, name):
+                if host in pinned_domains and host in official and _contains(body, name):
                     return source
                 return None
             if key in ("regular_hours", "kitchen_hours", "pickup_hours", "delivery_hours") and SHARED.search(quote):
                 if not (_contains(quote, address) or group["marker"] and street_address(quote) == group["marker"]
                         or group["pin"] and _pin(quote) == group["pin"]):
                     return None
-            if "channel" in item and host not in research._official_domains():
+            if "channel" in item and host not in official:
                 # Newly discovered businesses need independent corroboration for public business contacts.
                 value = research._trim(item.get("value"), 100)
                 if item.get("channel") != "business_phone" or not value or not any(
                         research._trusted_domain(page["url"]) != host
                         and any(research._public_contact_context({"title": "", "snippet": block}, value)
-                                for block in _branch_blocks(page["snippet"], name, address, group["pin"]))
+                                for block in _branch_blocks(page["snippet"], name, address, group["pin"],
+                                                            alternatives=other_addresses))
                         for page in documents.values()):
                     return None
             return source if any(research._verbatim({"title": "", "snippet": block}, quote)
-                                 for block in _branch_blocks(body, name, address, group["pin"], quote)) else None
+                                 for block in _branch_blocks(body, name, address, group["pin"], quote,
+                                                             alternatives=other_addresses)) else None
 
         claims = [item for item in group["claims"] if isinstance(item.get("field"), str)
                   and item["field"] in selection.claims]
+        claims.sort(key=lambda item: research._trusted_domain((_source(item, docs) or {}).get("url", "")) not in official)
         contacts = group["contacts"] if "contact" in selection.fields else []
         candidate = {**primary, "claims": claims, "contacts": contacts, "photos": []}
         venue = research._validated_venue(candidate, docs, query, locality, evidence=source_for)
@@ -211,7 +288,8 @@ def _evidence_groups(model, docs, query, locality, selection, map_pin):
             venue["branchAddress"] = venue["address"]
             if "contact" in selection.fields:
                 venue["socialProfiles"] = _business_profiles(venue, group)
-            if len({research._norm(address) for address in group["addresses"]}) > 1:
+            if (not any(group["site_key"]) and len({research._norm(address) for address in group["addresses"]}) > 1
+                    and not any(other is not group and other["marker"] == group["marker"] for other in groups)):
                 if physical := NUMBERED_ADDRESS.search(venue["address"]):
                     venue["address"] = f"{physical[0]}, {locality}"
                 elif group["pin"]:
@@ -221,10 +299,102 @@ def _evidence_groups(model, docs, query, locality, selection, map_pin):
     return venues
 
 
-def _complete(venue, selection):
-    labels = {row["label"] for row in venue["fields"]}
-    if "hours" in selection.fields and research.FIELDS["regular_hours"] not in labels:
+def _distinct_branch(left, right):
+    if research._address_key(left["address"]) == research._address_key(right["address"]):
         return False
+    if left["pin"] and left["pin"] == right["pin"]:
+        return False
+    if _different_site(left["site_key"], right["site_key"]):
+        return True
+    if left["city"] and right["city"] and left["city"] != right["city"]:
+        return True
+    if left["marker"] and right["marker"]:
+        return left["marker"] != right["marker"]
+    if left["pin"] and right["pin"]:
+        return True
+    return bool(left["site"] and right["site"] and left["site"] != right["site"])
+
+
+def _has_place_id(text, place_id):
+    return bool(re.search(r"(?<![\w-])" + re.escape(place_id) + r"(?![\w-])", text))
+
+
+def photo_branches(original, locality):
+    """Ground photos-only requests without a model or a guessed address."""
+    kind, name = research.parse_input(original)
+    if kind not in {"name", "maps"} or provider_mode() != "live":
+        return []
+    parsed = _maps_listing(original)
+    pin, place_id = maps_pin(original), _maps_place_id(parsed)
+    requested_marker = street_address(name)
+    requested_site = site_identity(name.partition(",")[2])
+    name = name.partition(",")[0].strip()
+    if not name:
+        return []
+    deadline = time.monotonic() + 10
+    try:
+        leads = public_pages.discover(f"{name} {locality} address", min(deadline, time.monotonic() + 4))
+        if not leads:
+            leads = public_pages.searx(f"{name} {locality} address", min(deadline, time.monotonic() + 4),
+                                      fail_fast=True)
+    except (PermissionError, research.ProviderError):
+        return []
+    branches, checked, blocked_hosts = {}, set(), set()
+    for raw in leads:
+        if len(checked) >= 3 or time.monotonic() >= deadline:
+            break
+        url = public_pages.page_url(raw)
+        host = research._trusted_domain(url)
+        if not url or url in checked or host in blocked_hosts:
+            continue
+        checked.add(url)
+        try:
+            body = public_pages.read(url, min(deadline, time.monotonic() + 4))
+        except public_pages.ReachDenied as exc:
+            if str(exc) in {"RATE_LIMITED", "BUSY"}:
+                break
+            blocked_hosts.add(host)
+            continue
+        lines = body.splitlines()
+        address_lines = sum(bool(NUMBERED_ADDRESS.search(line)) for line in lines)
+        for index, line in enumerate(lines):
+            match = NUMBERED_ADDRESS.search(line)
+            if not match:
+                continue
+            address = line[match.start():].strip()
+            site_labels = [part.strip() for part in line[:match.start()].split(",") if any(site_identity(part))]
+            if site_labels:
+                address = ", ".join([*site_labels, address])
+            if len(address) > 200 or not research._locality_matches(locality, address, ""):
+                continue
+            context = line if address_lines > 1 else "\n".join(lines[max(0, index - 1):index + 2])
+            marker = street_address(address)
+            site = site_identity(address)
+            if (requested_marker and marker != requested_marker or not _contains(context, name)
+                    or any(a and a != b for a, b in zip(requested_site, site))):
+                continue
+            if pin and pin not in {_pin(value[0]) for value in PIN.finditer(context)}:
+                continue
+            if place_id and not _has_place_id(context, place_id):
+                continue
+            _, domains = branches.setdefault((marker, _city(address), site), ({"name": name, "address": address}, set()))
+            domains.add(host)
+    official = research._official_domains() - {"kappy-app.com"}
+    grounded = [venue for venue, domains in branches.values() if domains & official or len(domains) > 1]
+    return [venue for venue in grounded if not any(
+        street_address(venue["address"]) == street_address(other["address"])
+        and _city(venue["address"]) == _city(other["address"]) and not _different_site(
+            site_identity(venue["address"]), site_identity(other["address"]))
+        for other in grounded if other is not venue)]
+
+
+def _complete(venue, selection):
+    from .telegram_messages import KHMER_DIGITS, OPEN_WINDOW
+
+    labels = {row["label"] for row in venue["fields"]}
+    if "hours" in selection.fields:
+        return any(row["label"] == research.FIELDS["regular_hours"] and row["status"] == "official"
+                   and OPEN_WINDOW.search(row["value"].translate(KHMER_DIGITS)) for row in venue["fields"])
     if "menu" in selection.fields and not all(research.FIELDS[key] in labels for key in GROUPS["menu"][1]):
         return False
     return all(
@@ -234,26 +404,8 @@ def _complete(venue, selection):
     )
 
 
-def _live(original, query, locality, selection):
-    start = time.monotonic()
-    try:
-        seconds = max(15, min(90, int(research._value("KAPPY_ONBOARDING_SECONDS") or "55")))
-    except ValueError:
-        seconds = 55
-    deadline = start + seconds
-    parsed = None
-    if research.parse_input(original)[0] == "maps":
-        parsed = urlsplit(research._public_url(original if "://" in original else "https://" + original))
-    map_match = MAP_PIN.search(unquote(parsed.path)) if parsed else None
-    pin = _pin(",".join(map_match.groups())) if map_match else ()
-    model_name = research._value("KAPPY_MODEL_NAME")
-    if not model_name or not research._value("KAPPY_MODEL_URL"):
-        return {"input": original, "status": "unverified"}
-    labels = ", ".join(research.FIELDS[key] for key in sorted(selection.claims))
-    variants = [f"{query} {locality}", f"{query} {locality} ភ្នំពេញ ហាងកាហ្វេ"]
-    if labels:
-        variants[1] += " " + " ".join(GROUPS[group][0] for group in selection.fields if group not in {"address", "images"})
-    policy = research.MACHINE_PROMPT.replace("public search snippets", "public page text") + (
+def extraction_policy(selection):
+    return research.MACHINE_PROMPT.replace("public search snippets", "public page text") + (
         "\nOptional pin: copy literal latitude,longitude from the page if it shows the exact branch. "
         "Use one candidate with all supporting claims across pages when the physical address or pin agrees. "
         "For pages with several locations, include the exact branch marker in each evidence quote. "
@@ -262,28 +414,61 @@ def _live(original, query, locality, selection):
         f"Only extract these claim keys: {', '.join(sorted(selection.claims)) or 'none'}. "
         f"Business contacts requested: {'yes' if 'contact' in selection.fields else 'no'}. Omit photos."
     )
+
+
+def _live(original, query, locality, selection, *, progress=None, paused):
+    start = time.monotonic()
+    try:
+        seconds = max(15, min(90, int(research._value("KAPPY_ONBOARDING_SECONDS") or "55")))
+    except ValueError:
+        seconds = 55
+    deadline = start + seconds
+    parsed = _maps_listing(original)
+    pin = maps_pin(original)
+    place_id = _maps_place_id(parsed)
+    model_name = research._value("KAPPY_MODEL_NAME")
+    if not model_name or not research._value("KAPPY_MODEL_URL") or "model" in paused:
+        return {"input": original, "status": "unverified"}
+    policy = extraction_policy(selection)
     documents, checked, venues, last_count = [], set(), [], 0
-    candidates, blocked_hosts = [], set()
-    reach_denied = False
-    reader_paused = False
-    for index, variant in enumerate(variants):
+    candidates = []
+    for index in range(2):
         read_until = min(deadline - 3, start + seconds * (0.44 if index == 0 else 0.82))
+        if time.monotonic() >= read_until or {"reach-search", "reach-read"} & paused:
+            break
+        variant = f"{query} {locality}"
+        if index:
+            if progress:
+                progress()
+            if venues:
+                venue = venues[0]
+                address = venue["branchAddress"]
+                if not any(site_identity(address)) and (physical := NUMBERED_ADDRESS.search(address)):
+                    address = physical[0]
+                topics = " ".join(GROUPS[group][0] for group in selection.fields if group not in {"address", "images"})
+                variant = f"{venue['name']} {address} {locality} {topics}".strip()
+            else:
+                variant += " ភ្នំពេញ ហាងកាហ្វេ address location"
+                if place_id:
+                    variant += f" {place_id}"
         try:
-            leads = [] if reach_denied else public_pages.discover(variant, read_until)
+            leads = public_pages.discover(variant, read_until)
         except PermissionError:
-            reach_denied = True
-            leads = []
-        fallback = not reach_denied and (index or not leads)
-        if fallback:
-            extra = public_pages.searx(variant, read_until)
-            leads = leads[:1] + extra[:2] + leads[1:] + extra[2:]
+            paused.add("reach-search")
+            break
+        if (index or not leads) and "searx" not in paused:
+            try:
+                extra = public_pages.searx(variant, read_until, fail_fast=True)
+                leads = leads[:1] + extra[:2] + leads[1:] + extra[2:]
+            except research.ProviderError:
+                paused.add("searx")
         pass_reads = 0
         for raw in leads:
             if pass_reads >= 3 or time.monotonic() >= read_until:
                 break
             url = public_pages.page_url(raw)
-            host = urlsplit(url).hostname
-            if not url or url in checked or host in blocked_hosts:
+            host = research._trusted_domain(url)
+            if not url or url in checked or host in paused:
                 continue
             checked.add(url)
             pass_reads += 1
@@ -291,14 +476,15 @@ def _live(original, query, locality, selection):
                 body = public_pages.read(url, min(read_until, time.monotonic() + 8))
             except public_pages.ReachDenied as exc:
                 if str(exc) in {"RATE_LIMITED", "BUSY"}:
-                    reader_paused = True
+                    paused.add("reach-read")
                     break
-                blocked_hosts.add(host)
+                paused.add(host)
                 continue
-            if len(body) >= 100:
+            if len(body) >= 100 and not any(item["snippet"] == body and research._trusted_domain(item["url"]) == host
+                                            for item in documents):
                 documents.append({"id": len(documents) + 1, "title": "", "url": url, "snippet": body})
         if len(documents) == last_count or time.monotonic() >= deadline:
-            if reader_paused:
+            if "reach-read" in paused:
                 break
             continue
         last_count = len(documents)
@@ -308,12 +494,13 @@ def _live(original, query, locality, selection):
         except research.ModelOutputError:
             continue
         except research.ProviderError:
+            paused.add("model")
             break
         if model:
             candidates.extend(model["candidates"][:12])
             venues = _evidence_groups({"candidates": candidates}, {item["id"]: item for item in documents},
-                                      query, locality, selection, pin)
-        if reader_paused or venues and all(_complete(venue, selection) for venue in venues):
+                                      query, locality, selection, pin, place_id=place_id)
+        if "reach-read" in paused or len(venues) > 1 or venues and _complete(venues[0], selection):
             break
     if len(venues) > 1:
         return {"input": original, "status": "ambiguous",
@@ -321,6 +508,8 @@ def _live(original, query, locality, selection):
     if venues:
         if pin and venues[0]["branchPin"] == pin and parsed.path.startswith("/maps/place/"):
             venues[0]["mapsUrl"] = parsed._replace(query="", fragment="").geturl()
+        elif place_id:
+            venues[0]["mapsUrl"] += "&" + urlencode({"query_place_id": place_id})
         return {"input": original, "status": "matched", "venue": venues[0]}
     return {"input": original, "status": "unverified"}
 
@@ -329,14 +518,16 @@ def provider_mode():
     return "live" if research._value("KAPPY_AGENT_REACH_BIN") or research._value("KAPPY_SEARCH_URL") else "demo"
 
 
-def run(inputs, locality, selection):
+def run(inputs, locality, selection, *, progress=None):
     if provider_mode() == "demo":
         return research.research(inputs, locality)
     results = []
+    paused = set()
     for original in inputs:
         kind, query = research.parse_input(original)
         if kind in {"short", "unsupported"}:
             results.append({"input": original, "status": "unverified", "message": UNREADABLE_MAP})
         else:
-            results.append(_live(original, research._trim(query, research.MAX_QUERY), locality, selection))
+            results.append(_live(original, research._trim(query, research.MAX_QUERY), locality, selection,
+                                 progress=progress, paused=paused))
     return {"mode": "live", "results": results}

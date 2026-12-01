@@ -1,11 +1,15 @@
 import json
 import os
+from contextlib import redirect_stdout
+from io import StringIO
+from pathlib import Path
+from tempfile import TemporaryDirectory
 import unittest
 from contextlib import ExitStack
 from unittest.mock import patch
 
 import research
-from compare_models import compare
+from compare_models import compare, compare_telegram, main
 from test_research import MOCK_CANDIDATE, MOCK_SOURCE, model_response
 
 
@@ -74,3 +78,61 @@ class ModelComparisonTests(unittest.TestCase):
             with self.assertRaises(research.ProviderError):
                 next(reports)
             self.assertEqual(transport.call_count, 2)
+
+    def test_telegram_cli_freezes_prompt_and_sources_without_discovery(self):
+        from scout.onboarding import FULL, extraction_policy
+
+        source = {"id": 1, "title": MOCK_SOURCE["title"], "url": MOCK_SOURCE["url"],
+                  "snippet": MOCK_SOURCE["content"]}
+        cases = [{"input": "Example Cafe BKK1", "sources": [source],
+                  "expected": {"status": "matched", "address": MOCK_CANDIDATE["address"]}},
+                 {"input": "Unknown cafe", "sources": []}]
+        reference = model_response(MOCK_CANDIDATE)
+        reference["usage"] = {"prompt_tokens": 120, "completion_tokens": 30, "total_tokens": 150,
+                              "provider_debug": "ignored", "other": True}
+        malformed = {"choices": [{"message": {"content": "not JSON"}}]}
+        with TemporaryDirectory() as folder:
+            path = Path(folder) / "cases.json"
+            path.write_text(json.dumps(cases), encoding="utf-8")
+            argv = ["compare_models.py", "--telegram-cases", str(path), "--with-model", "gemini-4-hydrogen-high"]
+            output = StringIO()
+            with (patch("sys.argv", argv), redirect_stdout(output),
+                  patch.dict(os.environ, {"KAPPY_SEARCH_URL": "", "KAPPY_MODEL_MAX_CALLS": "2"}),
+                  patch("research._request_json", side_effect=[reference, malformed]) as transport):
+                self.assertEqual(main(), 0)
+        first, second = transport.call_args_list
+        for request, model in ((first, "fixture-reference"), (second, "gemini-4-hydrogen-high")):
+            self.assertEqual(request.args[0], "https://approved.example/model")
+            self.assertEqual(request.args[1]["model"], model)
+            self.assertNotIn("reasoning_effort", request.args[1])
+        messages = first.args[1]["messages"]
+        self.assertEqual(messages, second.args[1]["messages"])
+        self.assertTrue(messages[0]["content"].startswith(extraction_policy(FULL)))
+        self.assertEqual(json.loads(messages[1]["content"])["sources"], [source])
+        report, empty = map(json.loads, output.getvalue().splitlines())
+        self.assertEqual(report["expected"], cases[0]["expected"])
+        baseline, candidate = report["models"]["fixture-reference"], report["models"]["gemini-4-hydrogen-high"]
+        self.assertEqual(baseline["result"]["venue"]["address"], MOCK_CANDIDATE["address"])
+        self.assertEqual(baseline["usage"], {"prompt_tokens": 120, "completion_tokens": 30, "total_tokens": 150})
+        self.assertGreaterEqual(baseline["elapsed_ms"], 0)
+        self.assertIs(baseline["valid_candidate_json"], True)
+        self.assertIs(candidate["valid_candidate_json"], False)
+        self.assertEqual(empty["comparison"], "no_search_evidence")
+        self.assertNotIn(os.environ["KAPPY_MODEL_API_KEY"], output.getvalue())
+
+    def test_telegram_validates_entire_fixture_and_budget_before_model_calls(self):
+        source = {"id": 1, "url": MOCK_SOURCE["url"], "snippet": MOCK_SOURCE["content"]}
+        valid = {"input": "Example Cafe BKK1", "sources": [source]}
+        for invalid in (
+            {"input": "https://maps.app.goo.gl/short", "sources": []},
+            {"input": "Example", "sources": [source, source]},
+            {"input": "Example", "sources": [{**source, "url": "https://www.google.com/maps/place/Example"}]},
+        ):
+            with self.subTest(invalid=invalid), patch("research._request_json") as transport:
+                with self.assertRaises(ValueError):
+                    list(compare_telegram([valid, invalid], "gemini-4-hydrogen-high"))
+                transport.assert_not_called()
+        with patch.dict(os.environ, {"KAPPY_MODEL_MAX_CALLS": "3"}), patch("research._request_json") as transport:
+            with self.assertRaisesRegex(ValueError, "4 model calls"):
+                list(compare_telegram([valid, valid], "gemini-4-hydrogen-high"))
+            transport.assert_not_called()

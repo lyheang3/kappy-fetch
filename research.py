@@ -404,7 +404,7 @@ def _take_model_call():
             raise ProviderError("Configured model request limit reached for this run.")
         _model_calls += 1
 
-def _ask_model(query, locality, documents, model, guidance, *, policy=MACHINE_PROMPT, timeout=30):
+def _ask_model(query, locality, documents, model, guidance, *, policy=MACHINE_PROMPT, timeout=30, usage=None):
     endpoint = _value("KAPPY_MODEL_URL")
     if not (model and endpoint):
         return None
@@ -415,6 +415,10 @@ def _ask_model(query, locality, documents, model, guidance, *, policy=MACHINE_PR
                                      "sources": documents}, ensure_ascii=False)}]}
     _take_model_call()
     result = _request_json(endpoint, args, _value("KAPPY_MODEL_API_KEY"), timeout=timeout)
+    if usage is not None and isinstance(result, dict) and isinstance(reported := result.get("usage"), dict):
+        for key in ("prompt_tokens", "completion_tokens", "total_tokens"):
+            if type(value := reported.get(key)) is int and value >= 0:
+                usage[key] = value
     try:
         content = result["choices"][0]["message"]["content"]
         if not isinstance(content, str):

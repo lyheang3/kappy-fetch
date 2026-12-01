@@ -50,6 +50,39 @@ class TelegramTransportTests(unittest.TestCase):
             "protect_content": True, "link_preview_options": {"is_disabled": True},
         })
 
+    def test_status_message_can_be_edited_and_deleted(self):
+        self.response({"ok": True, "result": {"message_id": 12}})
+        self.client.edit_text(41, 12, "Checking another source…")
+        request = self.open.call_args.args[0]
+        self.assertTrue(request.full_url.endswith("/editMessageText"))
+        self.assertEqual(json.loads(request.data), {
+            "chat_id": 41, "message_id": 12, "text": "Checking another source…",
+            "link_preview_options": {"is_disabled": True},
+        })
+        self.response({"ok": True, "result": True})
+        self.client.delete_message(41, 12)
+        request = self.open.call_args.args[0]
+        self.assertTrue(request.full_url.endswith("/deleteMessage"))
+        self.assertEqual(json.loads(request.data), {"chat_id": 41, "message_id": 12})
+
+    def test_status_methods_validate_target_text_and_telegram_confirmation(self):
+        for chat_id, message_id in ((True, 1), (-4, 1), (41, True), (41, 0)):
+            with self.subTest(chat_id=chat_id, message_id=message_id):
+                with self.assertRaises(TelegramError):
+                    self.client.edit_text(chat_id, message_id, "Status")
+                with self.assertRaises(TelegramError):
+                    self.client.delete_message(chat_id, message_id)
+        for text in (" ", "😀" * 2049, "\ud800"):
+            with self.assertRaises(TelegramError):
+                self.client.edit_text(41, 12, text)
+        self.open.assert_not_called()
+        self.response({"ok": True, "result": {"message_id": 13}})
+        with self.assertRaisesRegex(TelegramError, "confirm"):
+            self.client.edit_text(41, 12, "Status")
+        self.response({"ok": True, "result": 1})
+        with self.assertRaisesRegex(TelegramError, "confirm"):
+            self.client.delete_message(41, 12)
+
     def test_invalid_target_length_token_or_offset_never_sent(self):
         for token in ("", None, "100:tiny", TOKEN + "?query", TOKEN + "/bad", TOKEN + "\n"):
             with self.subTest(token_type=type(token).__name__), self.assertRaises(TelegramError):
