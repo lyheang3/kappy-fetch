@@ -365,12 +365,10 @@ def photo_branches(original, locality):
         LOG.info("photo_branch_search_unavailable")
         return []
     branches, checked, blocked_hosts = {}, set(), set()
-    for raw in leads:
+    for url, host in public_pages.ranked_pages(leads, checked, blocked_hosts):
         if len(checked) >= 3 or time.monotonic() >= deadline:
             break
-        url = public_pages.page_url(raw)
-        host = research._trusted_domain(url)
-        if not url or url in checked or host in blocked_hosts:
+        if host in blocked_hosts:
             continue
         checked.add(url)
         try:
@@ -506,12 +504,10 @@ def _live(original, query, locality, selection, *, progress=None, paused):
                 paused.add("searx")
                 LOG.info("venue_discovery_unavailable provider=searx")
         pass_reads = 0
-        for raw in leads:
+        for url, host in public_pages.ranked_pages(leads, checked, paused):
             if pass_reads >= 3 or time.monotonic() >= read_until:
                 break
-            url = public_pages.page_url(raw)
-            host = research._trusted_domain(url)
-            if not url or url in checked or host in paused:
+            if host in paused:
                 continue
             checked.add(url)
             pass_reads += 1

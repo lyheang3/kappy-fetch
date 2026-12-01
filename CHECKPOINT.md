@@ -6,12 +6,16 @@ The Dell worker was active at the reported search time. Its journal had no
 lookup trace. The exact Q Specialty Coffee short link redirected to a Google
 Maps listing for Street 163, Phnom Penh, with a postcode and no house number.
 SearXNG returned public leads. A direct delivery-page read returned text but
-did not contain an explicit numbered Street 163 address. A Telegram preview
+did not contain an explicit numbered Street 163 address. Two of the first
+three leads came from the same social domain and returned no readable text.
+A Telegram preview
 alone supplies insufficient branch evidence for contacts, walk-in hours, or
 photo permission.
 
 The worker now preserves the submitted Maps selector, reads public pages using
 the street and city, and checks fuller addresses against the original listing.
+The bounded reader tries different source domains before reading another page
+from the same domain.
 The Python worker selects and reads the evidence. Gemini extracts facts from
 the text. Verified contacts and menu appear in the result, and delivery hours
 stay labeled separately from walk-in hours. Stage and count entries in the

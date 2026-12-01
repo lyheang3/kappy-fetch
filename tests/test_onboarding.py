@@ -168,11 +168,17 @@ class OnboardingTests(unittest.TestCase):
                                       "Delivery hours": "11:00–18:00", "Price examples": "$2.00"})
         exact = onboarding._evidence_groups(model, docs, name + ", " + right, LOCALITY, selected, ())
         self.assertEqual([v["address"] for v in exact], [right])
+
+        def extract(query, locality, documents, *args, **kwargs):
+            by_url = {item["url"]: item["id"] for item in documents}
+            return {"candidates": [candidate(by_url[docs[1]["url"]], name, left),
+                                   candidate(by_url[docs[2]["url"]], name, right)]}
+
         with (patch.object(public_pages, "discover", return_value=[d["url"] for d in docs.values()]),
               patch.object(public_pages, "read", side_effect=lambda url, _: next(
                   d["snippet"] + "\n" + "Extra venue information. " * 5 for d in docs.values() if d["url"] == url)),
               patch.object(public_pages, "searx", return_value=[]),
-              patch.object(research, "_ask_model", return_value=model)):
+              patch.object(research, "_ask_model", side_effect=extract)):
             result = onboarding.run([name], LOCALITY, selected)
         self.assertEqual(result["results"][0]["status"], "ambiguous")
         self.assertIn("/research Sample Bean, " + left, format_result(result)[0])
@@ -319,7 +325,8 @@ class OnboardingTests(unittest.TestCase):
                       claim(1, "regular_hours", "09:00–16:00", delivery_hours),
                       claim(2, "regular_hours", "07:00–16:00", walk_in_hours),
                       claim(3, "regular_hours", "07:00–18:00", HOURS))]}
-        with (patch.object(public_pages, "discover", side_effect=[list(bodies), [menu_url]]) as discover,
+        leads = [menu_url, menu_url + "?opening_type=pickup", directory, second_report]
+        with (patch.object(public_pages, "discover", side_effect=[leads, [menu_url]]) as discover,
               patch.object(public_pages, "read", side_effect=lambda url, _: bodies[url] + "Provided venue evidence. " * 6),
               patch.object(public_pages, "searx", return_value=[]),
               patch.object(research, "_ask_model", return_value=extraction),

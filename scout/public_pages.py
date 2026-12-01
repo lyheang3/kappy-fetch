@@ -47,6 +47,22 @@ def page_url(raw):
     return urlunsplit(("https", host, parts.path or "/", urlencode(sorted(query)), ""))
 
 
+def ranked_pages(leads, checked, blocked_hosts):
+    """Try different sources before spending the read budget on one host again."""
+    first, remaining, seen = {}, [], set(checked)
+    for raw in leads:
+        url = page_url(raw)
+        host = research._trusted_domain(url)
+        if not url or url in seen or host in blocked_hosts:
+            continue
+        seen.add(url)
+        if host in first:
+            remaining.append((url, host))
+        else:
+            first[host] = (url, host)
+    return [*first.values(), *remaining]
+
+
 def social_profile(raw):
     parts = urlsplit(page_url(raw))
     host = (parts.hostname or "").removeprefix("www.")

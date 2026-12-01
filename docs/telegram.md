@@ -75,7 +75,7 @@ In the worker’s private staging environment, set `KAPPY_AGENT_REACH_BIN` to th
 
 `KAPPY_SEARCH_URL` is optional for Telegram. It points to a SearXNG JSON search endpoint for fallback discovery. The worker reads reachable public HTTPS pages when Agent Reach reading is unavailable. Keep `KAPPY_MODEL_URL`, `KAPPY_MODEL_NAME`, `KAPPY_MODEL_API_KEY` and `KAPPY_MODEL_MAX_CALLS` in server-side configuration. The model receives readable text, selected field names and internal evidence identifiers.
 
-The default request budget is 55 seconds per venue. `KAPPY_ONBOARDING_SECONDS` accepts 15–90 seconds. Each lookup allows two discovery passes, up to three page reads per pass and up to two model calls within the existing process cap. Image-only uses discovery and curated or qualifying public photo metadata without a model call.
+The default request budget is 55 seconds per venue. `KAPPY_ONBOARDING_SECONDS` accepts 15–90 seconds. Each lookup allows two discovery passes, up to three page reads per pass and up to two model calls within the existing process cap. The reader tries different source domains first. Image-only uses discovery and curated or qualifying public photo metadata without a model call.
 
 ## Diagnose a search on the Dell
 
