@@ -1,0 +1,46 @@
+{
+  "description": "Synthetic Street 163 test evidence. The street was provided for the regression. Other values are examples and are not verified venue facts.",
+  "name": "Q Specialty Coffee",
+  "locality": "Phnom Penh",
+  "sources": [
+    {
+      "id": 1,
+      "url": "https://q.example/shop",
+      "title": "",
+      "snippet": "Q Specialty Coffee\n#12 Street 163, Boeng Keng Kang III, Phnom Penh\nCafé\nOpening hours: 07:00–18:00\nReservations phone: +855 12 345 678\nFacebook: https://www.facebook.com/qspecialtycoffee\nInstagram: https://www.instagram.com/another-person\nPet policy: Dogs are welcome."
+    },
+    {
+      "id": 2,
+      "url": "https://q.example/menu",
+      "title": "",
+      "snippet": "Q Specialty Coffee\n12 St 163, Tuol Svay Prey I, Phnom Penh\nCafé\nOn the menu: Flat white at $3.50. Try it with beans roasted in Phnom Penh."
+    }
+  ],
+  "model": {
+    "candidates": [
+      {
+        "source_id": 1,
+        "name": "Q Specialty Coffee",
+        "address": "#12 Street 163, Boeng Keng Kang III, Phnom Penh",
+        "category": "Café",
+        "claims": [
+          {"source_id": 1, "field": "regular_hours", "value": "07:00–18:00", "quote": "Opening hours: 07:00–18:00"},
+          {"source_id": 1, "field": "pets", "value": "Dogs are welcome", "quote": "Pet policy: Dogs are welcome"}
+        ],
+        "contacts": [
+          {"source_id": 1, "channel": "business_phone", "value": "+855 12 345 678", "quote": "Reservations phone: +855 12 345 678"}
+        ]
+      },
+      {
+        "source_id": 2,
+        "name": "Q Specialty Coffee",
+        "address": "12 St 163, Tuol Svay Prey I, Phnom Penh",
+        "category": "Café",
+        "claims": [
+          {"source_id": 2, "field": "menu_items", "value": "Flat white", "quote": "On the menu: Flat white at $3.50"},
+          {"source_id": 2, "field": "price_examples", "value": "$3.50", "quote": "On the menu: Flat white at $3.50"}
+        ]
+      }
+    ]
+  }
+}

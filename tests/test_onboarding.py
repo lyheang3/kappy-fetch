@@ -1,5 +1,6 @@
 import json
 import os
+from pathlib import Path
 import time
 import unittest
 from unittest.mock import patch
@@ -20,6 +21,7 @@ HOURS = "Opening hours: 07:00–18:00"
 MENU = "Flat white $3.50"
 ENVIRONMENT = {"KAPPY_AGENT_REACH_BIN": "/fixture/agent-reach", "KAPPY_SEARCH_URL": "http://localhost:8088/search",
                "KAPPY_MODEL_NAME": "configured-gemini", "KAPPY_MODEL_URL": "http://127.0.0.1:8045/v1/chat"}
+Q_STREET_163 = Path(__file__).with_name("fixtures") / "q-specialty-coffee-street-163.json"
 
 
 def doc(number, url, body):
@@ -36,6 +38,59 @@ def candidate(number, name, address, *claims, **identity):
 
 @patch.dict(os.environ, ENVIRONMENT, clear=True)
 class OnboardingTests(unittest.TestCase):
+    def test_second_source_must_tie_the_phone_to_the_business_and_branch(self):
+        phone = "+855 10 000 111"
+        label = f"Business phone: {phone}"
+        primary = doc(1, Q_URL, f"{Q}\n{Q_ADDRESS}\n{label}")
+        contact = {"source_id": 1, "channel": "business_phone", "value": phone, "quote": label}
+        model = {"candidates": [candidate(1, Q, Q_ADDRESS, contacts=[contact])]}
+        for other, confirmed in (
+            (f"{Q}\n{Q_ADDRESS}\n{label}", True),
+            (f"{Q}\n{Q_ADDRESS}\nPrivate phone: {phone}", False),
+            (f"{Q}\n{Q_ADDRESS}\nReference: {phone}", False),
+            (f"{Q}\n{Q_ADDRESS}\n#31 Street 51, Phnom Penh · {label}", False),
+        ):
+            with self.subTest(other=other):
+                docs = {1: primary, 2: doc(2, "https://directory.example/q", other)}
+                venue, = onboarding._evidence_groups(model, docs, Q, LOCALITY, onboarding.INFO, ())
+                self.assertEqual(bool(venue["contacts"]), confirmed)
+
+    def test_street_163_merges_neighborhood_aliases_only_with_same_branch_evidence(self):
+        fixture = json.loads(Q_STREET_163.read_text(encoding="utf-8"))
+        docs = {source["id"]: source for source in fixture["sources"]}
+        with patch.dict(os.environ, {"KAPPY_OFFICIAL_DOMAINS": "q.example"}):
+            venue, = onboarding._evidence_groups(fixture["model"], docs, Q, LOCALITY, onboarding.FULL, ())
+            distinct = "#34 Street 163, Phnom Penh"
+            docs[3] = doc(3, "https://q.example/second", f"{Q}\n{distinct}\nCafé")
+            fixture["model"]["candidates"].append(candidate(3, Q, distinct))
+            branches = onboarding._evidence_groups(fixture["model"], docs, Q, LOCALITY, onboarding.FULL, ())
+        self.assertEqual(venue["address"], "#12 Street 163, Phnom Penh")
+        self.assertNotIn("Boeng", venue["mapsUrl"])
+        self.assertEqual(venue["socialProfiles"], [
+            {"label": "Facebook", "url": "https://www.facebook.com/qspecialtycoffee", "sourceUrl": Q_URL},
+        ])
+        self.assertEqual({row["address"] for row in branches}, {"#12 Street 163, Phnom Penh", distinct})
+        untrusted, = onboarding._evidence_groups(
+            {"candidates": fixture["model"]["candidates"][:2]}, docs, Q, LOCALITY, onboarding.FULL, (),
+        )
+        self.assertFalse(untrusted["socialProfiles"])
+
+    def test_reader_preserves_only_safe_profile_links_in_brief_evidence(self):
+        html = ('<a href="https://www.instagram.com/qspecialtycoffee/">Instagram</a>'
+                '<a href="https://www.facebook.com.evil.example/qspecialtycoffee">Lookalike</a>'
+                '<a href="https://www.instagram.com/p/example">Post</a>'
+                '<a href="https://www.facebook.com/profile.php?id=1">Person</a>')
+        page = public_pages._Page(include_profiles=True)
+        page.feed(html)
+        text = public_pages._text("".join(page.parts))
+        self.assertIn("Instagram: https://www.instagram.com/qspecialtycoffee", text)
+        self.assertNotIn("evil.example", text)
+        self.assertNotIn("/p/example", text)
+        self.assertNotIn("profile.php", text)
+        markdown = "[Facebook](https://www.facebook.com/qspecialtycoffee) and more venue text. " * 3
+        with patch.object(public_pages, "_reach", return_value=[{"url": Q_URL, "text": markdown}]):
+            self.assertIn("Facebook: https://www.facebook.com/qspecialtycoffee", public_pages.read(Q_URL, 0))
+
     def test_q_aliases_unreadable_page_and_duplicate_urls_use_page_evidence(self):
         q_page = f"{Q}\n{Q_ADDRESS}\n{HOURS}\n" + "Welcome to our neighborhood coffee shop. " * 3
         alias_page = f"{Q}\n{Q_ALIAS}\n{MENU}\n" + "Enjoy our locally roasted specialty beans. " * 3
@@ -129,6 +184,15 @@ class OnboardingTests(unittest.TestCase):
         same = onboarding._evidence_groups(model, docs, Q, LOCALITY, selection, (11.55713, 104.92546))
         self.assertEqual([venue["address"] for venue in same], [pin.replace(",", ", ") + " · Phnom Penh"])
         self.assertFalse(onboarding._evidence_groups(model, docs, Q, LOCALITY, selection, (11.56, 104.9)))
+        listing = "https://www.google.com/maps/place/Q+Specialty+Coffee/data=!3d11.55713!4d104.92546"
+        with (patch.object(public_pages, "discover", return_value=[Q_URL]),
+              patch.object(public_pages, "read", return_value=left + "\n" + ("Venue information. " * 5)),
+              patch.object(public_pages, "searx", return_value=[]),
+              patch.object(research, "_ask_model", return_value={"candidates": model["candidates"][:1]})):
+            matched, other = onboarding.run([listing + "?utm_source=share", listing.replace("11.55713", "11.56713")],
+                                            LOCALITY, selection)["results"]
+        self.assertEqual(matched["venue"]["mapsUrl"], listing)
+        self.assertEqual(other["status"], "unverified")
 
     def test_optional_fallback_without_agent_and_no_extraction_for_unreadable_pages(self):
         del os.environ["KAPPY_AGENT_REACH_BIN"]

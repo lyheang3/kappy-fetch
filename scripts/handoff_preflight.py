@@ -8,8 +8,16 @@ REQUIRED=("AGENTS.md","README.md","CODEX_KICKOFF.md","PROJECT_MEMORY.md","CHECKP
           "docs/live-testing.md","docs/pilot.md","docs/research.md","docs/telegram.md",".agents/skills/kappy-venue-research/SKILL.md",
           ".agents/skills/kappy-release-verification/SKILL.md","fixtures/kappy-workbook.json")
 for relative in REQUIRED:
-    if not (ROOT/relative).is_file():
-        raise SystemExit(f"Missing handoff file: {relative}")
+    path = ROOT / relative
+    if not path.is_file() or not path.read_bytes().strip():
+        raise SystemExit(f"Missing or empty handoff file: {relative}")
+for relative in ("SKILL.md", "references/evidence.md", "scripts/check_batch.py"):
+    skill = Path("kappy-venue-research") / relative
+    canonical = ROOT / ".agents/skills" / skill
+    portable = ROOT / "skill" / skill
+    if (not canonical.is_file() or not portable.is_file() or not canonical.read_bytes().strip()
+            or portable.read_bytes() != canonical.read_bytes()):
+        raise SystemExit(f"Missing, empty or inconsistent venue research skill: {relative}")
 data=json.loads((ROOT/"fixtures/kappy-workbook.json").read_text(encoding="utf-8"))
 tabs={}
 if [sheet["name"] for sheet in data["sheets"]] != ["Venues","Venues Comprehensive"]:

@@ -61,7 +61,9 @@ def _trim(value, limit=240):
     return str(value).strip()[:limit] if isinstance(value, str) else ""
 
 def _norm(value: str) -> str:
-    return " ".join(re.findall(r"[^\W_]+", unicodedata.normalize("NFKC", value).casefold(), re.UNICODE))
+    text = unicodedata.normalize("NFKC", value).casefold()
+    # Khmer vowels and subscripts are combining marks and distinguish venue names.
+    return " ".join("".join(c if unicodedata.category(c)[0] in "LMN" else " " for c in text).split())
 
 def _contains(haystack: str, needle: str) -> bool:
     a, b = _norm(haystack), _norm(needle)
@@ -269,23 +271,34 @@ def _parts(value: str):
 def _branch_terms(value: str):
     return {"street" if t in ("st", "street") else t for t in _parts(value)}
 
+def _address_key(value: str):
+    return re.sub(r"\bst\b", "street", _norm(value))
+
+def _area_text(value: str):
+    normalized = " " + _norm(value) + " "
+    for alias in ("bkk 1", "boeung keng kang 1", "បឹងកេងកង១", "បឹងកេងកង ១"):
+        normalized = normalized.replace(f" {alias} ", " bkk1 ")
+    return normalized.replace(" ភ្នំពេញ ", " phnom penh ").strip()
+
 def _address_matches(query: str, candidate_address: str, candidate_name: str = ""):
     q = unicodedata.normalize("NFKC", query).casefold()
-    a = _branch_terms(candidate_address)
     houses = re.findall(r"(?<!\w)#\s*([0-9][0-9a-z]*)", q)
-    streets = re.findall(r"\b(?:st|street)\.?\s*([0-9][0-9a-z]*)\b", q)
-    if any(h not in _parts(candidate_address) for h in houses) or any(t not in a for t in streets):
+    street = r"\b(?:st|street)\.?\s*([0-9][0-9a-z]*)\b"
+    house = re.match(r"^\s*(?:#\s*|no\.?\s*)?([0-9][0-9a-z]*)\b", candidate_address, re.I)
+    if any(not house or h != house[1].casefold() for h in houses):
         return False
-    qn = " " + _norm(q) + " "
+    if set(re.findall(street, q)) - set(re.findall(street, candidate_address.casefold())):
+        return False
+    qn = " " + _area_text(q) + " "
+    location = _area_text(candidate_address + " " + candidate_name)
     for area in ("bkk1", "riverside", "toul tom poung", "tuol tom poung", "toul kork", "tuol kork", "toul sleng", "sangkat nirouth", "siem reap", "battambang", "koh pich", "phnom penh"):
-        if (" " + area + " ") in qn and not _contains(candidate_address + " " + candidate_name, area):
+        if (" " + area + " ") in qn and not _contains(location, area):
             return False
     return True
 
 def _demo_match(query: str, locality: str) -> list:
-    if locality and _norm(locality) not in ("phnom penh", "cambodia") and not _contains("phnom penh cambodia", locality):
-        if _norm(locality) not in ("bkk1", "bkk 1", "bkk", "riverside", "boeung keng kang 1"):
-            return []
+    if locality and _area_text(locality) not in ("phnom penh", "phnom penh cambodia", "cambodia", "bkk1", "bkk", "riverside"):
+        return []
     candidates = [venue for venue in DEMO if any(_contains(query, alias) for alias in venue["_aliases"])
                   and _address_matches(query + " " + locality, venue["address"], venue["name"])]
     if not candidates:
@@ -446,41 +459,48 @@ def _verbatim(source: dict, quote: str, value: str = ""):
 def _id_for(name, address):
     rows = json.loads((BASE / "fixtures/kappy-workbook.json").read_text(encoding="utf-8"))["sheets"][0]["rows"]
     for row in rows:
-        context = _branch_terms(row["City"] + " " + row["Neighborhood"] + " Cambodia")
-        if (_norm(name) == _norm(row["Venue"])
-                and _branch_terms(address) - context == _branch_terms(row["Branch address"])):
+        if _norm(name) != _norm(row["Venue"]):
+            continue
+        context = _parts(row["City"] + " " + row["Neighborhood"] + " Cambodia")
+        parts = address.split(",")
+        while len(parts) > 1 and _parts(parts[-1]) <= context:
+            parts.pop()
+        if _address_key(",".join(parts)) == _address_key(row["Branch address"]):
             return row["Record key"]
     # Reuse existing representative fixture IDs when the street/address tokens exactly match.
     for venue in DEMO:
         if (_norm(name) in {_norm(a) for a in (venue["name"], *venue["_aliases"])}
-                and _branch_terms(address) == _branch_terms(venue["address"])):
+                and _address_key(address) == _address_key(venue["address"])):
             return venue["id"]
     label = re.sub("[^a-z0-9]+", "-", _norm(name)).strip("-")[:46] or "venue"
-    code = hashlib.sha256((_norm(name) + "|" + " ".join(sorted(_branch_terms(address)))).encode("utf-8")).hexdigest()[:12]
+    code = hashlib.sha256((_norm(name) + "|" + _address_key(address)).encode("utf-8")).hexdigest()[:12]
     return f"{label}-{code}"
 
 def _locality_matches(locality: str, address: str, doc_name: str) -> bool:
     aliases = {
-        "bkk": ("bkk1", "bkk 1", "boeung keng kang 1"),
-        "bkk1": ("bkk1", "bkk 1", "boeung keng kang 1"),
-        "boeung keng kang 1": ("bkk1", "bkk 1", "boeung keng kang 1"),
-        "phnom penh": ("phnom penh", "ភ្នំពេញ"),
-        "phnom penh cambodia": ("phnom penh", "ភ្នំពេញ"),
-        "ភ្នំពេញ": ("phnom penh", "ភ្នំពេញ"),
+        "bkk": ("bkk1",),
+        "phnom penh cambodia": ("phnom penh",),
     }
-    parts = [_norm(p) for p in locality.split(",")]
-    return all(not p or p == "cambodia" or any(_contains(address + " " + doc_name, a)
+    parts = [_area_text(p) for p in locality.split(",")]
+    location = _area_text(address + " " + doc_name)
+    return all(not p or p == "cambodia" or any(_contains(location, a)
                     for a in aliases.get(p, (p,))) for p in parts)
 
-def _result_relevant(query: str, doc_name: str, address: str, locality: str) -> bool:
-    if not (_address_matches(query, address, doc_name) and _locality_matches(locality, address, doc_name)):
-        return False
-    if _contains(query, doc_name) or _contains(doc_name, query):
+def _name_matches(query, name):
+    generic = {"cafe", "café", "coffee", "restaurant", "shop", "bar", "tea", "the", "specialty"}
+    name = _area_text(name)
+    if _parts(name) - generic and _contains(_area_text(query), name):
         return True
-    return bool((_parts(query) & _parts(doc_name)) - {"the", "cafe", "restaurant", "phnom", "penh", "cambodia", "bkk", "bkk1"})
+    brand = re.split(r",|\s+phnom penh\b|\s+ភ្នំពេញ", query, maxsplit=1, flags=re.I)[0]
+    brand = _area_text(brand)
+    return bool(_parts(brand) - generic and _contains(name, brand))
+
+def _result_relevant(query: str, doc_name: str, address: str, locality: str) -> bool:
+    return (_address_matches(query, address, doc_name) and _locality_matches(locality, address, doc_name)
+            and _name_matches(query, doc_name))
 
 ROLE_WORD = re.compile(r"\b(?:owner|co-owner|founder|co-founder|general manager|manager)\b", re.I)
-PHONE_CONTEXT = re.compile(r"\b(?:reservations?|bookings?|book|reserve|contact|phone|tel|call|hotline)\b", re.I)
+PHONE_CONTEXT = re.compile(r"\b(?:reservations?|bookings?|book|reserve|contact|phone|tel|call|hotline|e-?mail)\b", re.I)
 PHOTO_CONTEXT = re.compile(r"\b(?:photos?|gallery|images?|pictures?)\b", re.I)
 WORK_EMAIL = re.compile(r"(?:info|hello|contact|business|sales|team|office|reservations?|bookings?|enquiries|admin|marketing)@[a-z0-9.-]+\.[a-z]{2,}", re.I)
 ROLE_LABELS = {"owner": "Owner", "manager": "Manager", "reservations": "Reservations", "venue contact": "Venue contact"}
@@ -498,6 +518,23 @@ CONTEXT_HINTS = {
 EVENT_MARKER = re.compile(r"\b(?:event|doggy day|one[- ]off|festival)\b", re.I)
 CONTACT_VALUE = re.compile(r"[^\W_\d][^\W_\d.'’-]*(?:\s+[^\W_\d][^\W_\d.'’-]*){0,4}\Z")
 FORBIDDEN_CONTACT_CONTEXT = re.compile(r"\b(?:private|personal|residential|home address|whatsapp personal)\b", re.I)
+
+def _public_contact_context(source, value):
+    # Read the surrounding source sentence even when the model omits the word "private".
+    literal = re.escape(" ".join(unicodedata.normalize("NFKC", value).split()))
+    contact = re.compile(r"(?<![\w@+])" + literal + r"(?![\w@])", re.I)
+    verified = ""
+    previous = ""
+    for part in re.split(r"[\r\n]+|(?<=[.!?។])\s+", _source_text(source)):
+        sentence = " ".join(unicodedata.normalize("NFKC", part).split())
+        if contact.search(sentence):
+            context = (previous + " " + sentence) if previous.endswith(":") else sentence
+            if FORBIDDEN_CONTACT_CONTEXT.search(context):
+                return ""
+            if PHONE_CONTEXT.search(context):
+                verified = context
+        previous = sentence
+    return verified
 
 def _business_contact_role(source, value):
     purpose = r"(?:reservations?|bookings?|(?:book|reserve) (?:a|your) table)"
@@ -581,6 +618,8 @@ def _validated_venue(candidate, docs: dict, query: str, locality: str, *, eviden
         channel = item.get("channel")
         if (not src or (evidence is None and _trusted_domain(src["url"]) not in official) or not value
                 or not _verbatim(src, quote, value) or FORBIDDEN_CONTACT_CONTEXT.search(quote)):
+            continue
+        if channel in ("business_phone", "business_email") and not _public_contact_context(src, value):
             continue
         if channel == "professional_name" and role in {"Owner", "Manager"} and ROLE_WORD.search(quote) and CONTACT_VALUE.fullmatch(value):
             vn = re.escape(_norm(value))

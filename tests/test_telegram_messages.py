@@ -4,11 +4,41 @@ from unittest.mock import patch
 
 from research import research
 from scout.onboarding import EMPTY, Selection, UNREADABLE_MAP
-from scout.telegram_messages import HELP, format_result, parse_message
+from scout.telegram_messages import HELP, compact_venue, detail_reply, format_result, parse_message
 
 
 @patch.dict(os.environ, {}, clear=True)
 class TelegramMessageTests(unittest.TestCase):
+    def test_compact_card_keeps_walk_in_and_attributed_rating_separate(self):
+        venue = research(["WILD Phnom Penh"])["results"][0]["venue"]
+        rating = {"rating": 4.5, "attributions": [{"name": "Example provider"}]}
+        text = compact_venue(venue, "Phnom Penh", "live", rating)
+        self.assertIn(f"📍 {venue['address']}\nRestaurant\nWalk-in · 08:00–23:30", text)
+        self.assertIn("\n\n⭐ 4.5 · Google Maps · Example provider", text)
+        for omitted in ("Kitchen", "Pet", "Reservations", "https://", venue["id"]):
+            self.assertNotIn(omitted, text)
+        for status, hours in (("reported", "08:00–23:30"), ("conflicting", "08:00–23:30"),
+                              ("official", "opens at 08:00")):
+            venue["fields"][0].update(status=status, value=hours)
+            self.assertNotIn("Walk-in", compact_venue(venue, "Phnom Penh", "live"))
+        self.assertNotIn("⭐", compact_venue(venue, "Phnom Penh", "live", {"rating": 6}))
+
+    def test_detail_replies_use_labels_for_verified_links_and_short_empty_state(self):
+        venue = research(["WILD Phnom Penh"])["results"][0]["venue"]
+        venue["socialProfiles"] = [{"url": "https://www.instagram.com/wildphnompenh/"},
+                                   {"url": "https://instagram.com.evil.example/wildphnompenh"}]
+        contacts, buttons = detail_reply(venue, "contacts")
+        self.assertIn("Reservations · +855 61 475 249", contacts)
+        self.assertEqual(buttons, [[{"text": "Instagram", "url": "https://www.instagram.com/wildphnompenh"}]])
+        self.assertEqual(detail_reply(venue, "menu"), ("No verified menu found.", []))
+        venue["fields"].append({"label": "Featured items", "status": "official", "value": "Spring rolls",
+                                "sourceUrl": "https://wild-restaurants.com/phnom-penh/menu/"})
+        menu, buttons = detail_reply(venue, "menu")
+        self.assertIn("Spring rolls", menu)
+        self.assertNotIn("https://", menu)
+        self.assertEqual(buttons, [[{"text": "Menu source", "url": "https://wild-restaurants.com/phnom-penh/menu/"}]])
+        self.assertEqual(detail_reply(venue, "contacts", Selection(("hours",))), ("No verified business contacts.", []))
+
     def test_accepts_plain_batch_khmer_and_full_maps_link(self):
         maps = "https://www.google.com/maps/search/?api=1&query=WILD+Phnom+Penh+Street+830"
         for prefix in ("", "/research ", "/research\n"):

@@ -1,4 +1,5 @@
 from unittest.mock import patch
+from uuid import uuid4
 
 from django.contrib.auth.models import AnonymousUser, User
 from django.test import TestCase, override_settings
@@ -32,6 +33,21 @@ class ResearchServiceTests(TestCase):
         engine.assert_not_called()
         self.assertFalse(Rate.objects.exists())
         self.assertFalse(Batch.objects.exists())
+
+    @patch("scout.research_service.research.research")
+    def test_revoked_during_lookup_does_not_return_or_save_the_result(self, engine):
+        access = Access.objects.create(user=self.member, state="active")
+
+        def lookup(*args):
+            Access.objects.filter(pk=access.pk).update(generation=uuid4())
+            return {"mode": "demo", "results": [{"input": "WILD Phnom Penh"}]}
+
+        engine.side_effect = lookup
+        with self.assertRaises(RequestProblem) as failure:
+            run_research(self.member, ["WILD Phnom Penh"])
+        self.assertEqual(failure.exception.status, 403)
+        self.assertFalse(Batch.objects.exists())
+        self.assertFalse(Audit.objects.filter(action="research").exists())
 
     @patch("scout.research_service.research.research")
     def test_web_and_worker_share_research_budget_and_owner_history(self, engine):

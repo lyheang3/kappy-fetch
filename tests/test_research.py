@@ -58,8 +58,15 @@ class DemoResearchTests(unittest.TestCase):
             research(["WAT"], 100)
 
     def test_explicit_wrong_street_does_not_match_demo_fixture(self):
-        a = research(["BROWN Roastery BKK, Street 500", "WAT Chocolate, #64 St 999"])["results"]
+        a = research(["BROWN Roastery BKK, Street 500", "WAT Chocolate, #64 St 999",
+                      "WAT Chocolate, #360 Street 64"])["results"]
         self.assertTrue(all(row["status"] == "unverified" for row in a))
+
+    def test_swapped_house_and_street_keep_distinct_record_keys(self):
+        from research import _id_for
+        left, right = "#64 Street 360, BKK1, Phnom Penh", "#360 Street 64, BKK1, Phnom Penh"
+        for name in ("WAT Chocolate Store & Café", "A new venue"):
+            self.assertNotEqual(_id_for(name, left), _id_for(name, right))
 
     def test_public_professional_contacts_and_photo_rights(self):
         r = research(["Nik the Greek", "Baitong Cafe"])["results"]
@@ -195,6 +202,29 @@ class ConfiguredResearchTests(unittest.TestCase):
             row = research(["Example Cafe BKK1"])["results"][0]
         self.assertEqual(row["status"], "unverified")
 
+    def test_rejects_unrelated_brands_and_distinguishes_khmer_vowels(self):
+        for query, name in (("Q Specialty Coffee", "CUP Specialty Coffee"), ("ហាង កា", "ហាង កី")):
+            source = dict(MOCK_SOURCE, title=name)
+            candidate = dict(MOCK_CANDIDATE, name=name)
+            with self.subTest(query=query), patch("research._request_json", side_effect=[
+                {"results": [source]}, model_response(candidate), {"results": [source]}, model_response(candidate),
+            ]):
+                wrong, exact = research([query, name])["results"]
+            self.assertEqual(wrong["status"], "unverified")
+            self.assertEqual(exact["venue"]["name"], name)
+
+    def test_khmer_branch_qualifier_selects_only_bkk1(self):
+        query = "Pizza 4P’s បឹងកេងកង១"
+        sources, candidates = [], []
+        for index, area in enumerate(("BKK1", "Riverside"), 1):
+            name = "Pizza 4P’s " + area
+            address = f"#{index} Street 360, {area}, Phnom Penh"
+            sources.append({"url": f"https://merchant.test/{index}", "title": name, "content": address})
+            candidates.append({"name": name, "address": address, "source_id": index})
+        with patch("research._request_json", side_effect=[{"results": sources}, model_response(*candidates)]):
+            row, = research([query])["results"]
+        self.assertEqual(row["venue"]["name"], "Pizza 4P’s BKK1")
+
     def test_live_exact_street_and_locality_are_binding(self):
         cases = [("Example Cafe, Street 54", "Phnom Penh"), ("Example Cafe", "Siem Reap"),
                  ("Example Cafe", "Toul Kork, Phnom Penh")]
@@ -227,6 +257,14 @@ class ConfiguredResearchTests(unittest.TestCase):
                 with patch("research._request_json", side_effect=[{"results": [source]}, model_response(candidate)]):
                     venue = research(["Example Cafe BKK1"])["results"][0]["venue"]
                 self.assertEqual([item["role"] for item in venue["contacts"]], [expected])
+
+    def test_private_number_stays_private_when_model_shortens_the_quote(self):
+        value = "+855 98 765 432"
+        private = {"channel": "business_phone", "value": value, "quote": "phone call " + value, "source_id": 1}
+        candidate = dict(MOCK_CANDIDATE, contacts=[private, MOCK_CANDIDATE["contacts"][0]])
+        with patch("research._request_json", side_effect=[{"results": [MOCK_SOURCE]}, model_response(candidate)]):
+            venue = research(["Example Cafe BKK1"])["results"][0]["venue"]
+        self.assertEqual([contact["value"] for contact in venue["contacts"]], ["+855 12 345 678"])
 
     def test_provider_denial_or_rate_limit_pauses_remaining_batch(self):
         for message in ("Configured provider is rate limited; paused this batch.",

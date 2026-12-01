@@ -29,6 +29,16 @@ def run():
         def command(*args):
             return subprocess.run([sys.executable, "manage.py", *args], env=env, cwd=ROOT,
                                   check=True, capture_output=True, text=True)
+        def refused_backup(*args, message):
+            try:
+                command("pilot_backup", *args)
+            except subprocess.CalledProcessError as error:
+                assert message in error.stderr, error.stderr
+            else:
+                raise AssertionError("Unexpected backup success")
+
+        refused_backup(str(storage / "uninitialized"), message="database is missing")
+        assert not (state / "pilot.sqlite3").exists()
         command("migrate", "--noinput")
         command("shell", "-c", "import os; from django.contrib.auth.models import User; from scout.models import Access; "
                 "u=User.objects.create_user('admin@example.test',password=os.environ['KAPPY_TEST_PASSWORD'],is_staff=True); "
@@ -66,19 +76,26 @@ def run():
                 with sqlite3.connect(state / "pilot.sqlite3") as database:
                     serialized = " ".join(row[0] or "" for row in database.execute("SELECT result FROM scout_batch"))
                     assert "Sample Photographer" not in serialized and "demo-photo" not in serialized
-                backup = storage / "backup"
+                backup = storage / "backup #1"
                 command("pilot_backup", str(backup))
                 process.terminate()
                 process.wait(timeout=10)
                 process = start()
                 subprocess.run(["node", "tests/test_pilot_browser.cjs", "--restart"], cwd=ROOT, env=env, check=True)
-                refused = subprocess.run([sys.executable, "manage.py", "pilot_backup", str(backup), "--restore"],
-                                         cwd=ROOT, env=env, capture_output=True, text=True)
-                assert refused.returncode != 0 and "Stop the pilot" in refused.stderr
+                refused_backup(str(backup), "--restore", message="Stop the pilot")
                 process.terminate()
                 process.wait(timeout=10)
+                refused_backup(str(state), "--restore", message="separate from pilot state")
+                incomplete = storage / "incomplete"
+                command("pilot_backup", str(incomplete))
+                with sqlite3.connect(incomplete / "pilot.sqlite3") as damaged:
+                    damaged.execute("DROP TABLE django_session")
+                original_key = (state / "secret-key").read_bytes()
+                refused_backup(str(incomplete), "--restore", message="missing pilot tables")
+                assert (state / "secret-key").read_bytes() == original_key
                 with sqlite3.connect(state / "pilot.sqlite3") as database:
                     count = database.execute("SELECT count(*) FROM auth_user").fetchone()[0]
+                    assert count > 0 and database.execute("SELECT count(*) FROM django_session").fetchone()[0] > 0
                     database.execute("UPDATE auth_user SET is_active=0 WHERE username='admin@example.test'")
                 command("pilot_backup", str(backup), "--restore")
                 with sqlite3.connect(state / "pilot.sqlite3") as database:

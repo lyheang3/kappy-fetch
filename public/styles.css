@@ -137,6 +137,7 @@ textarea { display: block; resize: vertical; min-height: 108px; }
 .result-links { margin-top: 8px; gap: 16px; font-size: .85rem; }
 .details-grid { margin-top: 12px; }
 .details-block { border-top: 1px solid var(--line); }
+.detail-empty { margin: 0; padding: 10px 4px; border-top: 1px solid var(--line); color: var(--muted); font-size: .85rem; }
 .details-block summary { cursor: pointer; font-size: .88rem; font-weight: 620; padding: 10px 4px; }
 .details-block summary:hover { background: var(--canvas); }
 .details-content { padding: 2px 4px 12px; }

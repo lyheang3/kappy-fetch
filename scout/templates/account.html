@@ -68,11 +68,12 @@
     <section class="card invitation-card">
       <h2>Invite a member</h2>
       <p>Create a private link for a teammate to choose their password. The link expires in 24 hours.</p>
-      <form id="invite-form" class="access-form">{% csrf_token %}
+      <form id="invite-form" method="post" class="access-form">{% csrf_token %}
         <div><label for="email">Member email</label><input id="email" type="email" autocomplete="off" autocapitalize="none" maxlength="150" required></div>
         <button class="primary" type="submit">Create 24-hour invite</button>
       </form>
       <p class="invitation-result" id="invite-result" role="status"></p>
+      <div id="invite-link-field" hidden><label for="invite-link">Private invitation link</label><input id="invite-link" type="text" readonly autocomplete="off"></div>
       <a id="refresh-members" class="access-back" href="/admin" hidden>Refresh member list after copying the link</a>
       <p class="form-error" id="invite-error" role="alert" hidden></p>
     </section>
@@ -85,8 +86,13 @@
             {% if member.is_staff %}Admin{% else %}Member{% endif %}{% if not member.has_usable_password %} · Waiting for password{% endif %}</p>
           </div>
           <div class="account-actions">
-          {% if not member.is_active or member.access.state != 'active' %}<button class="outline-button" data-action="approve" data-user="{{ member.pk }}"{% if not member.has_usable_password %} disabled{% endif %}>Approve</button>{% else %}<button class="outline-button" data-action="disable" data-user="{{ member.pk }}">Disable</button>{% endif %}
-          <button class="outline-button" data-action="revoke" data-user="{{ member.pk }}">Revoke sessions</button></div>
+          {% if member.is_active and member.access.state == 'active' %}
+            <button class="outline-button" data-action="disable" data-user="{{ member.pk }}">Disable</button>
+            <button class="outline-button" data-action="revoke" data-user="{{ member.pk }}">Revoke sessions</button>
+          {% else %}
+            <button class="outline-button" data-action="approve" data-user="{{ member.pk }}"{% if not member.has_usable_password %} disabled{% endif %}>Approve</button>
+            {% if member.access.state == 'pending' %}<button class="outline-button" data-action="disable" data-user="{{ member.pk }}">{% if member.has_usable_password %}Disable{% else %}Cancel invitation{% endif %}</button>{% endif %}
+          {% endif %}</div>
           <p class="form-error" role="alert" hidden></p>
         </li>
       {% endfor %}</ul>

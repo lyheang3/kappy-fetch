@@ -32,14 +32,22 @@ class AccessMiddleware:
     def __init__(self, get_response):
         self.get_response = get_response
 
+    @staticmethod
+    def session_is_current(request):
+        generation = Access.active_generation(request.user)
+        return generation is not None and str(generation) == request.session.get("generation")
+
     def __call__(self, request):
-        if request.user.is_authenticated:
-            generation = Access.active_generation(request.user)
-            if generation is None or str(generation) != request.session.get("generation"):
-                logout(request)
+        if request.user.is_authenticated and not self.session_is_current(request):
+            logout(request)
         public = request.path in ("/login", "/join") or request.path[1:] in PUBLIC_ASSETS
         if not public and not request.user.is_authenticated:
             if request.path.startswith("/api/"):
                 return JsonResponse({"error": "Sign in to continue."}, status=401)
             return redirect("/login")
-        return self.get_response(request)
+        response = self.get_response(request)
+        # Provider calls may finish after this session was revoked.
+        if request.path in ("/api/research", "/api/google-photos") and not self.session_is_current(request):
+            logout(request)
+            return JsonResponse({"error": "Sign in to continue."}, status=401)
+        return response

@@ -7,9 +7,12 @@ from urllib.error import HTTPError, URLError
 from urllib.parse import urlencode, urlsplit
 from urllib.request import HTTPRedirectHandler, Request, build_opener
 
+from research import _norm
+
 SEARCH_URL = "https://places.googleapis.com/v1/places:searchText"
 MEDIA_BASE = "https://places.googleapis.com/v1/"
 FIELDS = "places.id,places.displayName,places.formattedAddress,places.photos"
+RATING_FIELDS = "places.id,places.displayName,places.formattedAddress,places.googleMapsUri,places.rating,places.attributions"
 IMAGE_HOSTS = frozenset(f"lh{i}.googleusercontent.com" for i in range(3, 7))
 MAP_HOSTS = frozenset(("www.google.com", "maps.google.com", "google.com", "www.google.com.kh", "maps.app.goo.gl"))
 OPAQUE = r"[A-Za-z0-9_-]{4,512}"
@@ -42,13 +45,23 @@ def _url(value, hosts=None):
     except ValueError:
         return ""
 
-def settings():
+def _places_config():
     key = _text(os.environ.get("KAPPY_GOOGLE_PLACES_API_KEY"), 300)
     terms = _url(os.environ.get("KAPPY_GOOGLE_TERMS_URL"))
     privacy = _url(os.environ.get("KAPPY_GOOGLE_PRIVACY_URL"))
-    on = (os.environ.get("KAPPY_GOOGLE_PHOTOS", "").strip() == "1" and
-          bool(terms and privacy and key and re.fullmatch(r"[A-Za-z0-9_-]{16,300}", key)))
+    if terms and privacy and re.fullmatch(r"[A-Za-z0-9_-]{16,300}", key):
+        return key, terms, privacy
+    return "", "", ""
+
+
+def settings():
+    key, terms, privacy = _places_config()
+    on = os.environ.get("KAPPY_GOOGLE_PHOTOS", "").strip() == "1" and bool(key)
     return {"enabled": bool(on), **({"termsUrl":terms, "privacyUrl":privacy} if on else {})}
+
+
+def rating_enabled():
+    return os.environ.get("KAPPY_TELEGRAM_GOOGLE_RATINGS", "").strip() == "1" and bool(_places_config()[0])
 
 def _request(url, key, payload=None, mask=None):
     headers = {"Accept": "application/json", "X-Goog-Api-Key":key}
@@ -79,12 +92,8 @@ def _request(url, key, payload=None, mask=None):
     except (URLError, OSError, ValueError, RecursionError):
         raise PlacesError("Google Maps photos are unavailable right now.") from None
 
-def _plain(text):
-    clean = unicodedata.normalize("NFKC", text).casefold()
-    return " ".join(re.findall(r"[^\W_]+", clean, re.UNICODE))
-
 def _name(text):
-    clean = _plain(text)
+    clean = _norm(text)
     return " ".join(t for t in clean.split()
                     if t not in {"restaurant","cafe","café","phnom","penh","cambodia"})
 
@@ -95,6 +104,8 @@ def _address(text):
     primary = (forward or backward).group(1) if (forward or backward) else ""
     # Keep the compound part of a building number, e.g. 64ZB or 13Y.
     house = re.match(r"^\s*(?:#|no\.?\s*)?\s*([0-9]{1,5}[a-z]{0,3})(?=\s|,|$)", raw)
+    if house and backward and not forward and house.start(1) == backward.start(1):
+        house = None
     return primary, house.group(1) if house else ""
 
 def _matching(place, name, address):
@@ -105,20 +116,56 @@ def _matching(place, name, address):
     provider_address = _text(place.get("formattedAddress"), 350)
     if not _name(name) or _name(name) != _name(provider_name):
         return False
-    a, b = _plain(address), _plain(provider_address)
+    a, b = _norm(address), _norm(provider_address)
     if not a or not b:
         return False
     # No matching on venue name, approximate coordinates, or a city by itself.
-    if a == b:
-        return bool(re.search(r"\d", a))
     street, house = _address(address)
+    if a == b:
+        # Matching neighborhood or street labels alone cannot identify a branch.
+        return bool(house and re.search(
+            r"\b(?:street|st|road|rd|rue|quay|boulevard|blvd|avenue|ave|lane|ln)\b|ផ្លូវ", a))
     pstreet, phouse = _address(provider_address)
     return bool(street and house and street == pstreet and house == phouse and
                 "phnom penh" in a and "phnom penh" in b)
 
+
+def _find_branch(name, address, key, fields, place_id=""):
+    payload = {"textQuery":name + ", " + address, "languageCode":"en", "regionCode":"KH", "pageSize":8}
+    found = _request(SEARCH_URL, key, payload, fields).get("places", [])
+    matches = {}
+    if isinstance(found, list):
+        for place in found[:8]:
+            if _matching(place, name, address) and (not place_id or place["id"] == place_id):
+                matches[place["id"]] = place
+    return next(iter(matches.values())) if len(matches) == 1 else None
+
+
+def rating_for_branch(name, address, place_id=""):
+    if not rating_enabled() or not re.search(r"\d", address):
+        return None
+    try:
+        place = _find_branch(name, address, _places_config()[0], RATING_FIELDS, place_id)
+    except PlacesError:
+        return None
+    rating = place.get("rating") if place else None
+    if type(rating) not in (int, float) or not 1 <= rating <= 5:
+        return None
+    fields = place.get("attributions", [])
+    if not isinstance(fields, list) or len(fields) > 6:
+        return None
+    attributions = []
+    for item in fields:
+        name = item.get("provider") if isinstance(item, dict) else None
+        if not isinstance(name, str) or not name.strip() or len(name.strip()) > 100:
+            return None
+        attributions.append({"name": name.strip(), "url": _url(item.get("providerUri"))})
+    return {"rating": rating, "mapsUrl": _url(place.get("googleMapsUri"), MAP_HOSTS), "attributions": attributions}
+
+
 def _attributions(data):
     if not isinstance(data, list):
-        return []
+        return None
     result = []
     for author in data:
         if not isinstance(author, dict):
@@ -137,18 +184,11 @@ def photos_for_branch(name, address):
     # Cheap local check prevents a broad or unaddressed branch search.
     if not re.search(r"\d", address):
         return {"status":"unverified","message":"An exact branch address is needed to verify Google Maps photos.","photos":[]}
-    key = os.environ["KAPPY_GOOGLE_PLACES_API_KEY"].strip()
-    payload = {"textQuery":name + ", " + address, "languageCode":"en", "regionCode":"KH", "pageSize":8}
-    found = _request(SEARCH_URL, key, payload, FIELDS).get("places", [])
-    matches = {}
-    if isinstance(found, list):
-        for place in found[:8]:
-            if _matching(place, name, address):
-                matches[place["id"]] = place
-    if len(matches) != 1:
+    key = _places_config()[0]
+    p = _find_branch(name, address, key, FIELDS)
+    if p is None:
         return {"status":"unverified","photos":[],
                 "message":"Google Maps did not return one exact branch for that name and address. Open Maps and check the location before using photos."}
-    p = next(iter(matches.values()))
     items = p.get("photos", [])
     output = []
     # Cap each click at one search and two media requests. Never return Google photo resource identifiers.
@@ -158,7 +198,7 @@ def photos_for_branch(name, address):
         resource = item.get("name")
         parts = PHOTO_RESOURCE.fullmatch(resource) if isinstance(resource, str) else None
         source = _url(item.get("googleMapsUri"), MAP_HOSTS)
-        authors = _attributions(item.get("authorAttributions"))
+        authors = _attributions(item.get("authorAttributions", []))
         if not parts or parts.group(1) != p["id"] or not source or authors is None:
             continue
         query = urlencode({"maxWidthPx":720, "maxHeightPx":640, "skipHttpRedirect":"true"})

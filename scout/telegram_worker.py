@@ -6,7 +6,6 @@ import os
 import time
 
 from django.contrib.auth.models import User
-from django.conf import settings
 from django.db import close_old_connections
 
 from server import RequestProblem
@@ -82,10 +81,8 @@ def dispatch(update, members, send, catalog=None):
 
 
 def poll(client, members, state):
-    catalog = None
-    if settings.CATALOG_ENABLED:
-        from catalog.bot import CatalogChat
-        catalog = CatalogChat(client)
+    from catalog.bot import CatalogChat
+    catalog = CatalogChat(client)
     cursor = state / f"telegram-{client.bot_id}.cursor"
     offset, claimed_at = None, 0.0
     if cursor.exists():
@@ -102,7 +99,7 @@ def poll(client, members, state):
         # Telegram can reset the ID sequence after an idle week; pending updates expire within a day.
         if time.time() - claimed_at >= UPDATE_LIFETIME:
             offset = None
-        updates = client.updates(offset, buttons=True) if catalog else client.updates(offset)
+        updates = client.updates(offset, buttons=True)
         for update in updates:
             update_id = update.get("update_id") if isinstance(update, dict) else None
             if type(update_id) is not int or update_id < 0:
@@ -116,7 +113,9 @@ def poll(client, members, state):
                 file.flush()
                 os.fsync(file.fileno())
             temporary.replace(cursor)
-            if catalog:
+            try:
                 dispatch(update, members, client.send, catalog)
-            else:
-                dispatch(update, members, client.send)
+            except TelegramError as exc:
+                # A member can block the bot while their lookup is running.
+                if exc.status != 403:
+                    raise

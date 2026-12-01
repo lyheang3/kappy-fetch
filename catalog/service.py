@@ -5,20 +5,11 @@ from django.db import connections, transaction
 from django.db.models import Case, Exists, OuterRef, Q, Value, When
 from django.utils import timezone
 
-from research import _public_url, is_maps_source
+from research import _address_key as address_key, _norm as name_key, _public_url, is_maps_source
 from .models import Alias, Branch, ImportBatch, Lead
 
 KEY = re.compile(r"[a-z0-9]+(?:-[a-z0-9]+)*")
 PLACE_ID = re.compile(r"[A-Za-z0-9_-]{5,255}")
-
-
-def name_key(value):
-    text = unicodedata.normalize("NFKC", value).casefold()
-    return " ".join("".join(char if unicodedata.category(char)[0] in "LMN" else " " for char in text).split())
-
-
-def address_key(value):
-    return re.sub(r"\bst\b", "street", name_key(value))
 
 
 def key(value, limit=100):
@@ -121,6 +112,8 @@ def review_lead(lead_id, note, *, branch_key="", existing_key="", address="", ev
     if lead.review != "pending":
         raise ValueError("This lead already has a review decision.")
     if branch_key or existing_key:
+        if lead.data["key_hint"] and (branch_key or existing_key) != lead.data["key_hint"]:
+            raise ValueError("Preserve the original workbook record key.")
         source = catalog_source(evidence)
         verified_address = clean(address or lead.data["address"], 250)
         if not address_key(verified_address) or len(address_key(verified_address)) > 250:
@@ -137,8 +130,6 @@ def review_lead(lead_id, note, *, branch_key="", existing_key="", address="", ev
             if place_id and place_id != branch.place_id:
                 raise ValueError("The Places identifier conflicts with the existing branch.")
         else:
-            if lead.data["key_hint"] and branch_key != lead.data["key_hint"]:
-                raise ValueError("Preserve the original workbook record key.")
             if previous:
                 raise ValueError("This source was already verified. Link it to its existing branch.")
             duplicates = Branch.objects.filter(district=lead.batch.district, address_key=address_key(verified_address))

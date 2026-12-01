@@ -12,6 +12,8 @@ output=$3
 umask 077
 mkdir -- "$output"
 osmium extract -s smart -p "$boundary" "$snapshot" -o "$output/district.osm.pbf"
-osmium tags-filter "$output/district.osm.pbf" +    nwr/amenity=restaurant,cafe,fast_food,food_court,ice_cream,bar,pub +    nwr/shop=bakery,confectionery,coffee,tea -o "$output/food.osm.pbf"
+osmium tags-filter "$output/district.osm.pbf" \
+    nwr/amenity=restaurant,cafe,fast_food,food_court,ice_cream,bar,pub \
+    nwr/shop=bakery,confectionery,coffee,tea -o "$output/food.osm.pbf"
 osmium export -a type,id --geometry-types=point,polygon "$output/food.osm.pbf" -o "$output/leads.geojson"
 sha256sum -- "$snapshot" "$boundary" > "$output/provenance.sha256"
