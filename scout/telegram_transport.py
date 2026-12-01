@@ -120,7 +120,7 @@ class TelegramClient:
         if result is not True:
             raise TelegramError("Telegram did not acknowledge the selection.")
 
-    def attach(self, chat_id, kind, content, caption=""):
+    def attach(self, chat_id, kind, content, caption="", *, keyboard=None):
         types = {"document": ("sendDocument", "venue-brief.csv", "text/csv"),
                  "photo": ("sendPhoto", "storefront.jpg", "image/jpeg")}
         if (type(chat_id) is not int or not 0 < chat_id < (1 << 52) or kind not in types
@@ -128,7 +128,10 @@ class TelegramClient:
                 or len(caption.encode("utf-16-le")) > 2048):
             raise TelegramError("The attachment is invalid or too large.")
         method, filename, media_type = types[kind]
-        result = self._post(method, {"chat_id": chat_id, "caption": caption, "protect_content": True},
+        payload = {"chat_id": chat_id, "caption": caption, "protect_content": True}
+        if keyboard:
+            payload["reply_markup"] = {"inline_keyboard": keyboard}
+        result = self._post(method, payload,
                             timeout=20, attachment=(kind, filename, media_type, content))
         if not isinstance(result, dict) or type(result.get("message_id")) is not int:
             raise TelegramError("Telegram did not confirm attachment delivery.")

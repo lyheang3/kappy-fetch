@@ -3,6 +3,7 @@ import unittest
 from unittest.mock import patch
 
 from research import research
+from scout.onboarding import EMPTY, Selection, UNREADABLE_MAP
 from scout.telegram_messages import HELP, format_result, parse_message
 
 
@@ -15,8 +16,9 @@ class TelegramMessageTests(unittest.TestCase):
             self.assertEqual(inputs, ["ប្រោន បឹងកេងកង", maps])
             replies = format_result(research(inputs, locality))
             self.assertEqual(len(replies), 2)
-            self.assertIn("Conflicting", replies[0])
-            self.assertIn("wild-phnom-penh", replies[1])
+            self.assertIn("BROWN Roastery BKK", replies[0])
+            self.assertNotIn("Walk-in hours", replies[0])
+            self.assertIn("WILD Phnom Penh", replies[1])
 
     def test_help_and_unsupported_inputs(self):
         self.assertIn("/research", HELP)
@@ -26,19 +28,18 @@ class TelegramMessageTests(unittest.TestCase):
             with self.subTest(invalid=invalid), self.assertRaises(ValueError):
                 parse_message(invalid)
 
-    def test_verified_result_keeps_per_field_sources_and_contact_purpose(self):
+    def test_verified_result_keeps_details_and_contact_purpose(self):
         result = research(*parse_message("/research WILD Phnom Penh"))
         message, = format_result(result)
         venue = result["results"][0]["venue"]
-        self.assertIn("Demo fixture · no live lookup", message)
-        for section in (venue["address"], venue["id"], venue["checkedAt"], venue["mapsUrl"],
-                        "Walk-in hours · Official", "Kitchen hours · Official",
-                        "Reservations · Business phone", "+855 61 475 249"):
+        self.assertIn("Demo record", message)
+        for section in (venue["address"], "Walk-in hours", "Kitchen hours",
+                        "Reservations · +855 61 475 249"):
             self.assertIn(section, message)
         for field in venue["fields"]:
-            self.assertIn(field["value"] + "\n" + field["sourceUrl"], message)
-        for photo in venue["photos"]:
-            self.assertIn(photo["rights"] + "\n" + photo["sourceUrl"], message)
+            if field["sourceUrl"]:
+                self.assertNotIn(field["sourceUrl"], message)
+        self.assertNotIn("https://", message)
 
     def test_exact_branch_commands_can_be_resubmitted(self):
         result = research(["WAT Chocolate"])
@@ -62,22 +63,21 @@ class TelegramMessageTests(unittest.TestCase):
 
     def test_unknown_and_live_leads(self):
         short, = format_result(research(["https://maps.app.goo.gl/abc"]))
-        self.assertIn("Branch unverified", short)
-        self.assertIn("full Google Maps URL", short)
+        self.assertEqual(short, UNREADABLE_MAP)
         row = {"input": "Example", "status": "unverified", "message": "Try a branch address.",
                "sources": [{"title": "Public lead", "url": "https://example.org/location"}]}
         message, = format_result({"mode": "live", "results": [row]})
-        self.assertIn("Live research · Branch unverified", message)
-        self.assertIn("Research lead · Public lead\nhttps://example.org/location", message)
+        self.assertEqual(message, EMPTY)
 
-    def test_multipart_unicode_replies_keep_text_and_mode(self):
+    def test_detailed_unicode_reply_stays_bounded_and_excludes_unselected_data(self):
         result = research(["WILD Phnom Penh"])
         venue = result["results"][0]["venue"]
         venue["summary"] = "🌾" * 4200
-        messages = format_result(result)
-        self.assertGreater(len(messages), 1)
-        self.assertTrue(all(len(m.encode("utf-16-le")) // 2 <= 4096 for m in messages))
-        self.assertTrue(all(m.startswith("Demo fixture") for m in messages))
-        self.assertEqual(sum(m.count("🌾") for m in messages), 4200)
-        for field in venue["fields"]:
-            self.assertTrue(any(field["value"] + "\n" + field["sourceUrl"] in m for m in messages))
+        venue["fields"].extend({"label": "Walk-in hours", "value": f"{i} 🌾 " * 210 + " https://example.org",
+                                "status": "official", "sourceUrl": "https://example.org"} for i in range(6))
+        concise, = format_result(result, selection=Selection(("hours",)))
+        detailed, = format_result(result, selection=Selection(("hours",), True))
+        self.assertLess(len(concise), len(detailed))
+        self.assertNotIn(venue["address"], detailed)
+        self.assertNotIn("https://", detailed)
+        self.assertLessEqual(len(detailed.encode("utf-16-le")) // 2, 4096)

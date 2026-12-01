@@ -1,5 +1,14 @@
 # Merchant Scout release checkpoints
 
+## Telegram onboarding research source update — 2026-11-30
+
+- Implemented in `/home/lyh/kappy/kappy-fetch`. `scout/public_pages.py` calls Agent Reach's public web CLI, falls back to direct public HTTPS reads and optionally uses SearXNG for discovery. `scout/onboarding.py` validates Gemini's proposed facts against actual pages, merges physical-address and pin aliases, and keeps service hours branch-specific. `research.py` and `scout/research_service.py` reuse the configured model, membership checks and limits. Live history still stores metadata only.
+- `catalog/bot.py`, `catalog/images.py`, `scout/telegram_messages.py`, `scout/telegram_transport.py`, and the Telegram worker and command now support Full, Information only, Image only and Custom. Custom remembers the selected fields and detail level for each authorized chat. Telegram replies and briefs omit citation lists and lead links. Qualified photos carry credit and permission with the attachment. The [Telegram guide](docs/telegram.md) and [catalog guide](CATALOG.md) document the controls and optional provider settings.
+- `python -m unittest discover -s tests -q` passed **56/56**. `python manage.py test --noinput` passed **51/51** with disposable SQLite state and PostgreSQL 16. The handoff preflight, venue evidence fixture self-test (**10/10**) and `python -m pip check` passed. Regression fixtures cover Q Specialty Coffee versus CUP, same-place aliases, distinct branch hours, unreadable pages, two-pass recovery, optional fallback, output filtering, photo rights and custom-session isolation.
+- `python manage.py telegram_scout --preview '/research WILD Phnom Penh'` went from 43 lines with 10 URL mentions to 7 lines with zero URL mentions. The fixture reply includes the address, walk-in and kitchen hours, pet policy and reservations number.
+- Verified Agent Reach 1.6.1 under the service user with `version`, `channels`, Exa discovery and Jina reading. The application adapter discovered WILD's official Phnom Penh page and returned readable address and hours text. The direct HTTPS reader also returned its address. These probes used public pages and an isolated environment.
+- Remaining verification is a real Gemini extraction and delivery on an approved staging bot. Staging credentials and budget were unavailable. The running Telegram worker, configuration, production data, tunnel and team communications were left alone.
+
 ## CI and pull-based Dell releases — 2026-11-30
 
 - Continued from `bfe3b56`, preserving the catalog, the existing web checkout and the Telegram service configuration. Removed conflict markers that had reached `main` in this checkpoint and the README, and repaired the catalog guide link.

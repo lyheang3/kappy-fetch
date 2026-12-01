@@ -50,7 +50,7 @@ class TelegramDispatchTests(TestCase):
             self.assertEqual(recipient, 41)
             replies.append(reply)
         self.assertIn(venue["address"], "\n".join(replies))
-        self.assertIn("Demo fixture", "\n".join(replies))
+        self.assertIn("Demo record", "\n".join(replies))
 
     @patch("scout.telegram_worker.run_research")
     def test_unauthorized_or_nonprivate_updates_are_ignored(self, engine):
@@ -90,8 +90,8 @@ class TelegramDispatchTests(TestCase):
 
     @patch.dict(os.environ, {}, clear=True)
     def test_generation_revoked_during_lookup_prevents_first_delivery(self):
-        def revoke_after_lookup(*args):
-            result = run_research(*args)
+        def revoke_after_lookup(*args, **kwargs):
+            result = run_research(*args, **kwargs)
             Access.objects.filter(user=self.user).update(generation=uuid4())
             return result
 
@@ -134,10 +134,10 @@ class TelegramDispatchTests(TestCase):
         self.assertEqual(json.loads(next_poll.data)["offset"], 101)
         body = json.loads(reply.data)
         self.assertEqual(body["chat_id"], 41)
-        self.assertIn("Demo fixture", body["text"])
-        self.assertIn("wild-phnom-penh", body["text"])
+        self.assertIn("Demo record", body["text"])
+        self.assertIn("WILD Phnom Penh", body["text"])
         self.assertIn("Reservations", body["text"])
-        self.assertIn("https://wild-restaurants.com/phnom-penh/", body["text"])
+        self.assertNotIn("https://", body["text"])
         self.assertTrue(Batch.objects.filter(user=self.user, mode="demo", count=1).exists())
         self.assertIn("Telegram polling stopped.", output.getvalue())
 

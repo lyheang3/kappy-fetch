@@ -391,17 +391,17 @@ def _take_model_call():
             raise ProviderError("Configured model request limit reached for this run.")
         _model_calls += 1
 
-def _ask_model(query, locality, documents, model, guidance):
+def _ask_model(query, locality, documents, model, guidance, *, policy=MACHINE_PROMPT, timeout=30):
     endpoint = _value("KAPPY_MODEL_URL")
     if not (model and endpoint):
         return None
-    policy = MACHINE_PROMPT + "\n\nOptional editorial guidance:\n" + guidance
+    policy += "\n\nOptional editorial guidance:\n" + guidance
     args = {"model": model, "temperature": 0, "max_tokens": 1800,
             "messages": [{"role": "system", "content": policy},
                          {"role": "user", "content": json.dumps({"query": query, "locality": locality,
                                      "sources": documents}, ensure_ascii=False)}]}
     _take_model_call()
-    result = _request_json(endpoint, args, _value("KAPPY_MODEL_API_KEY"), timeout=30)
+    result = _request_json(endpoint, args, _value("KAPPY_MODEL_API_KEY"), timeout=timeout)
     try:
         content = result["choices"][0]["message"]["content"]
         if not isinstance(content, str):
@@ -508,15 +508,16 @@ def _business_contact_role(source, value):
     text = " ".join(_source_text(source).split())
     return "Reservations" if re.search(label + "|" + suffix, text, re.I) else "Venue contact"
 
-def _validated_venue(candidate, docs: dict, query: str, locality: str):
+def _validated_venue(candidate, docs: dict, query: str, locality: str, *, evidence=None):
     if not isinstance(candidate, dict):
         return None
     name = _trim(candidate.get("name"), 110)
     address = _trim(candidate.get("address"), 200)
     if len(_norm(address)) < 12 or not (re.search(r"\d", address) or len(_parts(address)) >= 5):
         return None
-    primary = _source_for(candidate, docs, name, address)
-    if not primary or not _result_relevant(query, name, address, locality):
+    source_for = evidence or _source_for
+    primary = source_for(candidate, docs, name, address)
+    if not primary or (evidence is None and not _result_relevant(query, name, address, locality)):
         return None
     official = _official_domains()
     cited = {primary["id"]}
@@ -529,10 +530,12 @@ def _validated_venue(candidate, docs: dict, query: str, locality: str):
         field = item.get("field")
         value = _trim(item.get("value"), 210)
         quote = _trim(item.get("quote"), 520)
-        src = _source_for(item, docs, name, address)
+        src = source_for(item, docs, name, address)
         if not isinstance(field, str) or field not in FIELDS or not value or not src or not _verbatim(src, quote, value):
             continue
-        if field in CONTEXT_HINTS and not re.search(CONTEXT_HINTS[field], quote, re.I):
+        opening_label = evidence is not None and field == "regular_hours" and re.search(
+            r"\bopen every day\b|\bdine-in hours\b|\bhours\s*:\s*|ម៉ោងបើក|បើករាល់ថ្ងៃ", quote, re.I)
+        if field in CONTEXT_HINTS and not (opening_label or re.search(CONTEXT_HINTS[field], quote, re.I)):
             continue
         if field in {"pets", "smoking"} and EVENT_MARKER.search(quote):
             continue
@@ -552,7 +555,10 @@ def _validated_venue(candidate, docs: dict, query: str, locality: str):
         if key in seen_fields:
             continue
         seen_fields.add(key)
-        fields.append((field, _field(FIELDS[field], value, src["url"], status)))
+        record = _field(FIELDS[field], value, src["url"], status)
+        if evidence is not None:
+            record["quote"] = quote
+        fields.append((field, record))
         cited.add(src["id"])
     # Differing exact quoted hours on the same service are review flags, not synthesized hours.
     for key in ("regular_hours", "kitchen_hours", "pickup_hours", "delivery_hours", "pets", "smoking"):
@@ -568,12 +574,12 @@ def _validated_venue(candidate, docs: dict, query: str, locality: str):
     for item in raw_contacts[:8] if isinstance(raw_contacts, list) else ():
         if not isinstance(item, dict):
             continue
-        src = _source_for(item, docs, name, address)
+        src = source_for(item, docs, name, address)
         value = _trim(item.get("value"), 100)
         quote = _trim(item.get("quote"), 280)
         role = ROLE_LABELS.get(_trim(item.get("role")).lower(), "Venue contact")
         channel = item.get("channel")
-        if (not src or _trusted_domain(src["url"]) not in official or not value
+        if (not src or (evidence is None and _trusted_domain(src["url"]) not in official) or not value
                 or not _verbatim(src, quote, value) or FORBIDDEN_CONTACT_CONTEXT.search(quote)):
             continue
         if channel == "professional_name" and role in {"Owner", "Manager"} and ROLE_WORD.search(quote) and CONTACT_VALUE.fullmatch(value):
@@ -592,13 +598,15 @@ def _validated_venue(candidate, docs: dict, query: str, locality: str):
             contacts.append(_contact(_business_contact_role(src, value), "Business email", value, src["url"]))
         else:
             continue
+        if evidence is not None:
+            contacts[-1]["quote"] = quote
         cited.add(src["id"])
     photos = []
     raw_photos = candidate.get("photos", [])
     for item in raw_photos[:5] if isinstance(raw_photos, list) else ():
         if not isinstance(item, dict):
             continue
-        src = _source_for(item, docs, name, address)
+        src = source_for(item, docs, name, address)
         q = _trim(item.get("quote"), 280)
         if src and PHOTO_CONTEXT.search(q) and _verbatim(src, q) and src["id"] not in [p[0] for p in photos]:
             photos.append((src["id"], _photo(src["url"])))

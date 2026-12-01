@@ -51,14 +51,14 @@ class CatalogTests(TestCase):
                     evidence=self.source, place_id="test-place-1")
         return Branch.objects.get(key="wat-chocolate-bkk1")
 
-    def message(self, text, uid=41):
+    def message(self, text, uid=41, members=None):
         dispatch({"message": {"chat": {"id": uid, "type": "private"}, "from": {"id": uid, "is_bot": False},
-                              "text": text}}, {41: self.user.pk}, self.client_api.send, self.bot)
+                              "text": text}}, members or {41: self.user.pk}, self.client_api.send, self.bot)
 
-    def click(self, button, uid=41, chat_id=41):
+    def click(self, button, uid=41, chat_id=41, members=None):
         dispatch({"callback_query": {"id": "callback-1", "from": {"id": uid, "is_bot": False}, "data": button,
                                      "message": {"chat": {"id": chat_id, "type": "private"}}}},
-                 {41: self.user.pk}, self.client_api.send, self.bot)
+                 members or {41: self.user.pk}, self.client_api.send, self.bot)
 
     def buttons(self):
         return {row[0]["text"]: row[0]["callback_data"] for row in self.client_api.send.call_args.args[2]}
@@ -121,7 +121,7 @@ class CatalogTests(TestCase):
             import_rows("bkk-pilot", "boeung-keng-kang", "test", self.date, [new, {**original, "name": "Conflict"}])
         self.assertEqual(Lead.objects.count(), 1)
 
-    @patch("catalog.bot.image_links", return_value={})
+    @patch("catalog.bot.find_images", return_value=None)
     @patch("catalog.bot.run_research")
     def test_maps_selection_rejects_other_users_and_repeat_taps_and_sends_csv(self, run, _images):
         branch = self.add_branch()
@@ -140,6 +140,7 @@ class CatalogTests(TestCase):
         attachment = self.client_api.attach.call_args.args
         self.assertEqual(attachment[:2], (41, "document"))
         self.assertIn(branch.key.encode(), attachment[2])
+        self.assertNotIn(b"https://", attachment[2])
         self.click(button)
         run.assert_called_once()
         self.assertIn("expired", self.client_api.answer.call_args.args[1])
@@ -155,7 +156,7 @@ class CatalogTests(TestCase):
         self.client_api.attach.assert_not_called()
         self.assertIn("different branch", self.client_api.send.call_args.args[1])
 
-    @patch("catalog.bot.image_links")
+    @patch("catalog.bot.find_images")
     @patch("catalog.bot.run_research")
     def test_information_mode_returns_sourced_text_without_images_or_files(self, run, images):
         self.add_branch()
@@ -163,22 +164,111 @@ class CatalogTests(TestCase):
         self.message("/info WAT")
         self.click(next(iter(self.buttons().values())))
         reply = self.client_api.send.call_args.args[1]
-        self.assertIn("wat-chocolate-bkk1", reply)
-        self.assertIn("watchocolate.com", reply)
+        self.assertIn("WAT Chocolate Store & Café BKK1", reply)
+        self.assertNotIn("watchocolate.com", reply)
         self.assertNotIn("Photo reference", reply)
         self.client_api.attach.assert_not_called()
         images.assert_not_called()
 
-    @patch("catalog.bot.image_links", return_value={"https://www.facebook.com/example": "Public photo"})
+    @patch("catalog.bot.find_images")
     @patch("catalog.bot.run_research")
-    def test_image_search_no_model_and_denied_photo_sources_are_link_only(self, model, _image_links):
+    def test_custom_selection_keeps_choices_private_and_drives_research(self, run, images):
+        self.add_branch()
+        run.return_value = research.research(["WAT Chocolate BKK1, #64 Street 360, Phnom Penh"])
+        other = User.objects.create_user("other-custom-user")
+        Access.objects.create(user=other, state="active")
+        members = {41: self.user.pk, 42: other.pk}
+        self.message("/start")
+        self.click(self.buttons()["Custom"])
+        initial = self.buttons()
+        self.assertNotIn("Run", initial)
+        self.message("/custom", 42, members)
+        other_buttons = self.buttons()
+        self.click(initial["+ Hours"], 42, 42, members)
+        self.assertIn("expired", self.client_api.answer.call_args.args[1])
+        self.click(initial["+ Hours"])
+        self.assertIn("Hours\nConcise", self.client_api.send.call_args.args[1])
+        self.click(initial["+ Address"])
+        self.assertIn("expired", self.client_api.answer.call_args.args[1])
+        self.click(self.buttons()["Detailed"])
+        self.assertIn("Hours\nDetailed", self.client_api.send.call_args.args[1])
+        run_button = self.buttons()["Run"]
+        self.click(other_buttons["Cancel"], 42, 42, members)
+        self.assertIn("cancelled", self.client_api.send.call_args.args[1])
+        from scout.onboarding import Selection
+        self.click(run_button)
+        self.message("WAT")
+        self.click(next(iter(self.buttons().values())))
+        self.assertEqual(run.call_args.kwargs["selection"], Selection(("hours",), True))
+        reply = self.client_api.send.call_args.args[1]
+        self.assertNotIn("Street 360", reply)
+        self.assertNotIn("https://", reply)
+        images.assert_not_called()
+        self.client_api.attach.assert_not_called()
+
+    def test_custom_cancel_and_expiry_disarm_saved_buttons(self):
+        self.message("/custom")
+        self.click(self.buttons()["+ Address"])
+        saved = self.buttons()
+        self.click(saved["Cancel"])
+        self.click(saved["Run"])
+        self.assertIn("expired", self.client_api.answer.call_args.args[1])
+        with patch("catalog.bot.time.monotonic", return_value=100):
+            self.message("/custom")
+            saved = self.buttons()
+        with patch("catalog.bot.time.monotonic", return_value=1001):
+            self.click(saved["+ Address"])
+        self.assertIn("expired", self.client_api.answer.call_args.args[1])
+
+    @patch("catalog.bot.fetch_photo", return_value=b"photo")
+    @patch("catalog.bot.run_research")
+    def test_preview_only_label_and_attribution_stay_with_photo_not_csv(self, run, fetch):
+        branch = self.add_branch()
+        run.return_value = research.research(["WAT Chocolate BKK1, #64 Street 360, Phnom Penh"])
+        photo, _ = add_photo_reference(branch, "https://photos.example/store", "https://photos.example/store.jpg",
+                                       "Test Photographer", "https://photos.example/preview", "owner-preview")
+        self.message("/search WAT")
+        self.click(next(iter(self.buttons().values())))
+        document, image = self.client_api.attach.call_args_list
+        self.assertEqual(document.args[1], "document")
+        self.assertNotIn(photo.image_url.encode(), document.args[2])
+        self.assertEqual(image.args[1:3], ("photo", b"photo"))
+        self.assertIn("In-chat preview only", image.args[3])
+        self.assertIn("Test Photographer", image.args[3])
+        self.assertNotIn("https://", image.args[3])
+        self.assertEqual(image.kwargs["keyboard"][0][1]["url"], photo.permission_url)
+        fetch.assert_called_once()
+
+    @patch.dict("os.environ", {"KAPPY_SEARCH_URL": "http://127.0.0.1:8088/search"}, clear=True)
+    @patch("catalog.images.discover", return_value=[])
+    @patch("catalog.images.searx", return_value=["https://commons.wikimedia.org/wiki/File:Test.jpg",
+                                               "https://facebook.com/public-photo"])
+    @patch("catalog.images.research._request_json")
+    def test_open_image_candidates_require_exact_location_and_reuse_metadata(self, request, _searx, _discover):
+        from .images import find_images
+        metadata = {"ImageDescription": {"value": "WAT Chocolate, #64 Street 360, Phnom Penh"},
+                    "Artist": {"value": "<a>Test Author</a>"},
+                    "LicenseUrl": {"value": "https://creativecommons.org/licenses/by/4.0/"}}
+        image = {"mime": "image/jpeg", "url": "https://upload.wikimedia.org/wikipedia/commons/test.jpg",
+                 "descriptionurl": "https://commons.wikimedia.org/wiki/File:Test.jpg", "extmetadata": metadata}
+        request.return_value = {"query": {"pages": {"1": {"imageinfo": [image]}}}}
+        self.assertIsNone(find_images("WAT Chocolate, #25 Street 360", "WAT Chocolate"))
+        photo = find_images("WAT Chocolate, #64 Street 360", "WAT Chocolate")
+        self.assertEqual((photo.credit, photo.license, photo.pk), ("Test Author", "cc-by-4.0", None))
+        metadata["LicenseUrl"]["value"] = "https://photos.example/unknown"
+        self.assertIsNone(find_images("WAT Chocolate, #64 Street 360", "WAT Chocolate"))
+
+    @patch("catalog.bot.find_images", return_value=None)
+    @patch("catalog.bot.run_research")
+    def test_image_search_no_model_and_unqualified_sources_are_omitted(self, model, images):
         branch = self.add_branch()
         with self.assertRaises(ValueError):
             add_photo_reference(branch, "https://www.facebook.com/example", "https://images.example/p.jpg",
                                 "Example", "https://creativecommons.org/licenses/by/4.0/", "cc-by-4.0")
         self.message("/images WAT")
         self.click(next(iter(self.buttons().values())))
-        self.assertIn("facebook.com", self.client_api.send.call_args.args[1])
+        self.assertEqual(self.client_api.send.call_args.args[1], "I couldn’t confirm a photo for this branch.")
+        images.assert_called_once()
         self.client_api.attach.assert_not_called()
         model.assert_not_called()
 
@@ -196,7 +286,7 @@ class CatalogTests(TestCase):
         fetch.assert_called_once()
         self.assertIn("could not be downloaded", self.client_api.send.call_args.args[1])
 
-    @patch("catalog.bot.image_links", return_value={})
+    @patch("catalog.bot.find_images", return_value=None)
     @patch("catalog.bot.fetch_photo", return_value=b"photobytes")
     def test_photo_choice_refuses_revoked_permission(self, fetch, _links):
         branch = self.add_branch()
@@ -225,8 +315,8 @@ class CatalogTests(TestCase):
         self.click(button)
         model.assert_not_called()
 
-    @patch("catalog.images.socket.getaddrinfo")
-    @patch("catalog.images.socket.create_connection")
+    @patch("scout.public_pages.socket.getaddrinfo")
+    @patch("scout.public_pages.socket.create_connection")
     def test_photo_fetch_rejects_nonpublic_resolution(self, connect, lookup):
         lookup.return_value = [(socket.AF_INET, socket.SOCK_STREAM, 6, "", ("127.0.0.1", 443))]
         with self.assertRaises(ValueError):
@@ -276,7 +366,8 @@ class CatalogTests(TestCase):
             call_command("telegram_scout", "--poll", stdout=StringIO())
         first, menu, _ = [json.loads(call.args[0].data) for call in request.call_args_list]
         self.assertIn("callback_query", first["allowed_updates"])
-        self.assertEqual(menu["reply_markup"]["inline_keyboard"][0][0]["text"], "Search venues")
+        self.assertEqual([row[0]["text"] for row in menu["reply_markup"]["inline_keyboard"]],
+                         ["Search venues · Full", "Information only", "Image only", "Custom", "Browse batches"])
 
     def test_queue_writes_spreadsheet_safe_csv(self):
         self.add_lead(name="=1+1")
